@@ -954,6 +954,25 @@ either talks to the adapter or, in demo mode, to a local simulation.
 - DID scanner (`F180`, count 32) and routine scanner (`31 03`, start/count).
 - Demo mode and reset.
 
+### Watch app (B24)
+
+The watch app is standalone: it talks directly to the OBDeleven adapter and does not need the phone
+app running. It is embedded in the same IPA and installed by WatchBridge.
+
+- Header: `LIVE` (green, ≤8 s), `FÖRÅLDRAT` (orange, older than 8 s), `VÄNTAR` (no complete read
+  yet), `ANSLUTER`, `ARBETAR` or `OFFLINE`, plus the age of the last complete read. Stale values are
+  orange with a warning triangle — they are never shown as live.
+- Four heights only (`2B8E`–`2B91`). The watch does not read battery, pressure or hidden extras.
+- Polls every 2 s while the app is active. When the wrist drops/app dims, polling stops and the age
+  keeps growing, so a glance after a while still shows that the numbers are old.
+- `SÄNK` and `HÖJ` ask for confirmation, then run the same Slam/Normal sequences as the phone.
+  `STOPPA` aborts a running sequence. Both are disabled until module 34 is verified.
+- `⋯` opens a sheet with `Läs nu` (immediate read/reconnect) and `Spara normalhöjd` (capture the
+  current four heights as the Normal target).
+- On a fresh install there is no saved target; use `⋯ → Spara normalhöjd` before the first `HÖJ`.
+  A watch `SÄNK` captures the target automatically, like the phone.
+- The watch has no log export. Use the phone app's **Diagnostik** for logs and fault codes.
+
 ### Demo mode
 
 *Inställningar → Demoläge* runs the simulation from the HTML mockup: 385/388/392/390 mm,
@@ -1236,12 +1255,20 @@ This is a diagnostic tool, not a toy. A wrong RID can command a valve or a compr
   session manager on top.
 - **No background operation.** iOS suspends BLE when the app leaves the foreground unless you add
   the bluetooth-central background mode, which this doesn't declare.
-- **B23 has not been tested on the car yet.** B21 proved that routines start (`71 01` for `03CB`,
+- **B24 has not been tested on the car yet.** B21 proved that routines start (`71 01` for `03CB`,
   `03CC`, `03D4`, `03C8`, `03DD`) once `10 03` is sent immediately before `31 01`; B22 was built but
   never installed. B23 adds the saved normal-height target, a 45 s height watch and the
-  `03CE`/`03CF` axle charges, none of which have run on the car yet. Treat the first Slam → Normal
-  as a test and copy the log whatever happens. Do not drive until Normal reports `normalhöjd nådd`
-  (or run Normal again / save a correct target if it says `INTE klar`).
+  `03CE`/`03CF` axle charges; B24 adds the standalone watch app. None of it has run on the car yet.
+  Treat the first Slam → Normal as a test and copy the log whatever happens. Do not drive until
+  Normal reports `normalhöjd nådd` (or run Normal again / save a correct target if it says
+  `INTE klar`).
+- **The watch app is untested on hardware.** It compiles and is embedded, but the BLE loop, the
+  freshness thresholds and the Slam/Normal calls have only been reviewed, not run against the car.
+  The watch cannot export logs; use the phone app's Diagnostik for anything you need to keep.
+- **One BLE central at a time.** The phone and watch cannot both hold the OBDeleven adapter. Close
+  or force-quit the phone app before the watch connects, and vice versa.
+- **Free-account watch installs expire after 7 days.** WatchBridge can renew them, but the app must
+  be reinstalled; a paid developer account lasts a year.
 
 ---
 
