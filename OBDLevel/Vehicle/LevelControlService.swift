@@ -1252,6 +1252,12 @@ final class LevelControlService: ObservableObject {
         await read(fastChannels, label: "läser höjder")
     }
 
+    /// Watch/dashboard variant: only the four corners. The battery and hidden
+    /// extras are not read when the small screen does not show them.
+    func readWheelHeights() async {
+        await read(wheelChannels, label: "läser höjder")
+    }
+
     /// Reads only what the air-suspension screen shows. Hidden extras are left
     /// alone until the user turns them on again.
     func readVisibleChannels() async {

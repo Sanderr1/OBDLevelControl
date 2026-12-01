@@ -23,7 +23,6 @@ jobs:
             -project OBDLevel.xcodeproj \
             -scheme OBDLevel \
             -configuration Release \
-            -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
@@ -31,8 +30,21 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build | tee xcodebuild.log
 
-      - name: Package .ipa (unsigned, for Sideloadly)
+      - name: Verify embedded watch app
         run: |
+          set -euo pipefail
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          WATCH="$APP/Watch/OBDLevelWatch.app"
+          echo "app: $APP"
+          echo "watch: $WATCH"
+          test -d "$WATCH"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$WATCH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :WKApplication' "$WATCH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$WATCH/Info.plist"
+
+      - name: Package .ipa (unsigned, for WatchBridge / Sideloadly)
+        run: |
+          set -euo pipefail
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
           echo "app: $APP"
           mkdir -p out/Payload
