@@ -55,9 +55,14 @@ final class WatchSession: ObservableObject {
 
     @Published private(set) var lastAdapterName: String
 
-    /// True after "Koppla" until the user connects again, so auto-connect does
-    /// not immediately grab the adapter back from the phone.
-    @Published private(set) var paused = false
+    /// True after "Koppla från" until the user connects again, so auto-connect
+    /// does not immediately grab the adapter back from the phone. Persisted so
+    /// a suspended/relaunched watch app keeps respecting the disconnect.
+    @Published private(set) var paused = false {
+        didSet {
+            UserDefaults.standard.set(paused, forKey: DefaultsKey.paused)
+        }
+    }
 
     /// True while the user has asked for a connection in this app session,
     /// even if automatic scanning is turned off.
@@ -76,6 +81,7 @@ final class WatchSession: ObservableObject {
         static let autoConnect = "watch.autoConnect"
         static let rememberAdapter = "watch.rememberAdapter"
         static let haptics = "watch.haptics"
+        static let paused = "watch.paused"
         static let lastAdapterID = "watch.lastAdapterID"
         static let lastAdapterName = "watch.lastAdapterName"
     }
@@ -88,6 +94,7 @@ final class WatchSession: ObservableObject {
         self.rememberAdapter = defaults.object(forKey: DefaultsKey.rememberAdapter) as? Bool ?? true
         self.hapticsEnabled = defaults.object(forKey: DefaultsKey.haptics) as? Bool ?? true
         self.lastAdapterName = defaults.string(forKey: DefaultsKey.lastAdapterName) ?? ""
+        self.paused = defaults.bool(forKey: DefaultsKey.paused)
     }
 
     var isConnectionAllowed: Bool {

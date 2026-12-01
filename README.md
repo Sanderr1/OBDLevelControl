@@ -981,7 +981,7 @@ app running. It is embedded in the same IPA and installed by WatchBridge.
   - `Kom ihåg adapter` — prefer the adapter used last time if several are in range.
   - `Anslut` / `Koppla från` — connect now, or release the adapter so the phone can use it.
     `Koppla från` pauses auto-connect until you tap `Anslut` again or open the app from its
-    complication.
+    complication. The pause is saved, so a suspended or relaunched watch app stays disconnected.
   - `Öppna Kontroll först` — remote mode: starts on page 2 and makes the action buttons taller.
   - `Haptik` — success/failure taps after Slam, Normal, level switch and saved normal height.
   - `Spara normalhöjd` — capture the current four heights as the Normal target.
