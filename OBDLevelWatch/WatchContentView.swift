@@ -87,6 +87,10 @@ struct WatchContentView: View {
                 }
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
+
+                Text(AppInfo.build)
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.secondary.opacity(0.6))
             }
             .padding(.horizontal, 4)
         }
@@ -99,7 +103,7 @@ struct WatchContentView: View {
         let canMove = transport.ready && service.ecuOpen && !service.busy
 
         return ScrollView {
-            VStack(spacing: 7) {
+            VStack(spacing: 5) {
                 header(now: now, age: age)
                 grid(stale: stale)
                 buttons(canMove: canMove)
@@ -110,7 +114,7 @@ struct WatchContentView: View {
                     } label: {
                         Text("STOPPA")
                             .font(.system(size: 12, weight: .heavy))
-                            .frame(maxWidth: .infinity, minHeight: 30)
+                            .frame(maxWidth: .infinity, minHeight: 28)
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.white)
@@ -119,16 +123,12 @@ struct WatchContentView: View {
                 }
 
                 Text(statusLine(now: now))
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(service.busy ? Color.primary : Color.secondary)
                     .multilineTextAlignment(.center)
-                    .lineLimit(3)
+                    .lineLimit(2)
                     .minimumScaleFactor(0.7)
-                    .frame(maxWidth: .infinity, minHeight: 24)
-
-                Text(AppInfo.build)
-                    .font(.system(size: 8, weight: .medium))
-                    .foregroundStyle(Color.secondary.opacity(0.6))
+                    .frame(maxWidth: .infinity, minHeight: 18)
             }
             .padding(.horizontal, 2)
             .padding(.bottom, 4)
@@ -202,12 +202,12 @@ struct WatchContentView: View {
     // MARK: - Heights
 
     private func grid(stale: Bool) -> some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 5) {
+        VStack(spacing: 4) {
+            HStack(spacing: 4) {
                 tile(index: 0, stale: stale)
                 tile(index: 1, stale: stale)
             }
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 tile(index: 2, stale: stale)
                 tile(index: 3, stale: stale)
             }
@@ -233,7 +233,7 @@ struct WatchContentView: View {
 
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(value.map { String(format: "%.0f", $0) } ?? "–")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .font(.system(size: 23, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .minimumScaleFactor(0.7)
                     .foregroundStyle(value == nil
@@ -244,9 +244,9 @@ struct WatchContentView: View {
                     .foregroundStyle(Color.secondary)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 47, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .padding(.horizontal, 7)
-        .padding(.vertical, 4)
+        .padding(.vertical, 3)
         .background(Color.white.opacity(stale ? 0.05 : 0.09),
                     in: RoundedRectangle(cornerRadius: 9))
     }
@@ -282,7 +282,7 @@ struct WatchContentView: View {
                 Text(title)
                     .font(.system(size: 13, weight: .heavy))
             }
-            .frame(maxWidth: .infinity, minHeight: 40)
+            .frame(maxWidth: .infinity, minHeight: 36)
         }
         .buttonStyle(.plain)
         .foregroundStyle(enabled ? Color.white : Color.gray)
