@@ -54,7 +54,7 @@ with jadx. Nothing here is guessed.
 | One-tap **Normal** | implemented — `03C8` level on, watch live heights, `03CE`/`03CF` axle charge if a corner is still low |
 | Normal-height target | captured at Slam start; can be saved/updated from the overview |
 | Live wheel heights | `2B8E`–`2B91`, 1 byte × 2.1 mm, refreshed every 2 s |
-| Apple Watch app (B28) | standalone watchOS app: iOS-style UI, heights page, controls page, auto-connect settings, level toggle; no watch-face complication in this build |
+| Apple Watch app (B27) | standalone watchOS app: iOS-style UI, heights page, controls page, watch-face complication, auto-connect settings, level toggle |
 | Fault codes (module 34) | read-only `19 02 FF` in Diagnostik |
 | Identify a routine by measuring (`Mät & mappa`) | works — runs 8 s, measures the corners, assigns the role |
 | Security access (`27 01`/`27 02`) | implemented, key algorithm must be supplied |
@@ -850,8 +850,8 @@ WatchBridge steps:
    Utvecklarläge**, turn it on, restart and confirm. Return to WatchBridge and click **Check again**.
 4. Sign in with the Apple ID, choose the unsigned IPA, and start signing/installing.
 5. Open **Level** on the Watch. If it is missing, verify that the IPA contains
-   `Watch/OBDLevelWatch.app` and that WatchBridge reported the watch step as successful. B28
-   deliberately has no `PlugIns` folder: the standalone watch app is the whole watch payload.
+   `Watch/OBDLevelWatch.app` and that WatchBridge reported the watch step as successful. The
+   complication lives inside the watch app at `Watch/OBDLevelWatch.app/PlugIns/OBDLevelWatchWidgets.appex`.
 
 The iPhone and Watch both talk directly to the adapter. Only one BLE central can hold the OBDeleven
 adapter at a time, so close/force-quit the phone app (or disconnect it) before letting the Watch
@@ -958,14 +958,7 @@ either talks to the adapter or, in demo mode, to a local simulation.
 - DID scanner (`F180`, count 32) and routine scanner (`31 03`, start/count).
 - Demo mode and reset.
 
-### Watch app (B28)
-
-> **B28 install note.** B28 does not embed the watchOS WidgetKit complication. WatchBridge 0.1.8
-> rewrites `CFBundleIdentifier` for free-account signing but not `WKAppBundleIdentifier`, so a
-> nested watch widget extension can fail or stall the watch install. B28 ships only the standalone
-> watch app, which is the part that must install reliably. The `Level` complication source remains
-> in `OBDLevelWatchWidgets/` for a future signer, but it is not built. In B28, open `Level` from
-> the watch's app list or Dock. The `obdlevel://connect` deep link is still supported.
+### Watch app (B27)
 
 The watch app is standalone: it talks directly to the OBDeleven adapter and does not need the phone
 app running. It is embedded in the same IPA and installed by WatchBridge.
@@ -979,16 +972,16 @@ app running. It is embedded in the same IPA and installed by WatchBridge.
   sends `03D4`/`03C8` directly and reflects the app's own belief; the ECU has no readable flag.
   While a move runs, `SÄNK`/`HÖJ` are replaced by `STOPPA`. A `Koppla från` button below the level
   row releases the adapter without opening settings.
-- **Watch-face launcher (B27 only, not in B28):** B27's `Level` complication was removed from the
-  B28 IPA because it made the watch install unreliable with WatchBridge. The source is kept for a
-  future signer. In B28, open `Level` from the app list or Dock; the deep link still opens the app
-  and runs an explicit connect.
+- **Watch-face complication:** add the `Level` complication (circular, corner, rectangular or inline)
+  to a watch face or the Smart Stack. It is a launcher, not a live gauge: tapping it opens the watch
+  app and runs an explicit connect, even when `Auto-anslut` is off or the app was disconnected.
+  Widgets never touch BLE in the background.
 - **Inställningar** (gear icon, or the `Anslut` button when offline):
   - `Auto-anslut` — scan and connect as soon as the app opens. Off means you tap `Anslut` yourself.
   - `Kom ihåg adapter` — prefer the adapter used last time if several are in range.
   - `Anslut` / `Koppla från` — connect now, or release the adapter so the phone can use it.
-    `Koppla från` pauses auto-connect until you tap `Anslut` again or open the app again from the
-    app list/Dock. The pause is saved, so a suspended or relaunched watch app stays disconnected.
+    `Koppla från` pauses auto-connect until you tap `Anslut` again or open the app from its
+    complication. The pause is saved, so a suspended or relaunched watch app stays disconnected.
   - `Öppna Kontroll först` — remote mode: starts on page 2 and makes the action buttons taller.
   - `Haptik` — success/failure taps after Slam, Normal, level switch and saved normal height.
   - `Spara normalhöjd` — capture the current four heights as the Normal target.
@@ -1011,8 +1004,8 @@ app running. It is embedded in the same IPA and installed by WatchBridge.
   dims; raise the wrist to wake it. Battery use goes up, so keep the charger handy.
 - Auto-connect reopens the adapter in a few seconds after a wrist raise. `Öppna Kontroll först` is
   intended for this use.
-- B28 has no watch-face complication. Add `Level` to the Dock for one-tap access. The B27
-  complication source remains in the repo, but it is not part of the B28 IPA.
+- The `Level` complication is the fastest way in from the watch face: one tap opens the app and
+  connects. Add it via watch-face edit → complication slot → `Level`.
 - Use `Koppla från` on the controls page (or in `Inställningar`) before giving the adapter back to
   the phone. The header then shows `FRÅNKOPPLAD`, and the controls page offers `Anslut adapter`.
 - Keep the watch on the wrist. Once taken off, wrist detection locks it, and leaving a watch in a hot
@@ -1301,14 +1294,14 @@ This is a diagnostic tool, not a toy. A wrong RID can command a valve or a compr
   session manager on top.
 - **No background operation.** iOS suspends BLE when the app leaves the foreground unless you add
   the bluetooth-central background mode, which this doesn't declare.
-- **B28 has not been tested on the car yet.** B21 proved that routines start (`71 01` for `03CB`,
+- **B27 has not been tested on the car yet.** B21 proved that routines start (`71 01` for `03CB`,
   `03CC`, `03D4`, `03C8`, `03DD`) once `10 03` is sent immediately before `31 01`; B22 was built but
   never installed. B23 adds the saved normal-height target, a 45 s height watch and the
-  `03CE`/`03CF` axle charges; B24–B28 add the standalone watch app, now with an iOS-style UI,
-  auto-connect settings and a remote mode. B27's watch-face complication is not part of B28 because
-  WatchBridge cannot sign its nested extension reliably. None of it has run on the car yet. Treat
-  the first Slam → Normal as a test and copy the log whatever happens. Do not drive until Normal
-  reports `normalhöjd nådd` (or run Normal again / save a correct target if it says `INTE klar`).
+  `03CE`/`03CF` axle charges; B24–B27 add the standalone watch app, now with an iOS-style UI,
+  auto-connect settings, a remote mode and a watch-face complication. None of it has run on the car
+  yet. Treat the first Slam → Normal as a test and copy the log whatever happens. Do not drive until
+  Normal reports `normalhöjd nådd` (or run Normal again / save a correct target if it says
+  `INTE klar`).
 - **The watch app is untested on hardware.** It compiles and is embedded, but the BLE loop, the
   freshness thresholds, auto-connect/preferred adapter, the appearance switch, remote mode, the
   complication deep link and the Slam/Normal calls have only been reviewed, not run against the car.
