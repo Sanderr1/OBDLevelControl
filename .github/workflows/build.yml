@@ -30,6 +30,28 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build | tee xcodebuild.log
 
+      - name: Publish build errors
+        if: always()
+        run: |
+          set +e
+          if [ ! -f xcodebuild.log ]; then
+            echo "::error::xcodebuild.log saknas"
+            exit 0
+          fi
+          grep -n -E "error: |fatal error:|The following build commands failed|BUILD FAILED" xcodebuild.log \
+            | head -n 20 > build-errors.txt
+          if [ -s build-errors.txt ]; then
+            echo "### Byggfel" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            cat build-errors.txt >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            while IFS= read -r line; do
+              echo "::error file=xcodebuild.log::$line"
+            done < build-errors.txt
+          else
+            echo "::error::Ingen error-rad hittades – se artifact xcodebuild-log"
+          fi
+
       - name: Verify embedded watch app and B29 assets
         run: |
           set -euo pipefail
