@@ -149,7 +149,7 @@ struct WatchSettingsView: View {
 
             Spacer(minLength: 2)
 
-            Button(transport.ready ? "Koppla" : "Anslut") {
+            Button(transport.ready ? "Koppla från" : "Anslut") {
                 if transport.ready {
                     session.disconnect()
                 } else {

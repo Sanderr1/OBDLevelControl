@@ -55,6 +55,9 @@ struct WatchContentView: View {
         .onChange(of: remoteMode) { _, on in
             if on { page = 1 }
         }
+        .onOpenURL { url in
+            handleOpenURL(url)
+        }
         .alert(item: $pendingMove) { move in
             switch move {
             case .slam:
@@ -326,6 +329,10 @@ struct WatchContentView: View {
 
                 levelRow(enabled: canMove)
 
+                if transport.ready && !service.canStop {
+                    disconnectButton
+                }
+
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     Text(statusLine(now: context.date))
                         .font(.system(size: 10, weight: .regular))
@@ -359,6 +366,38 @@ struct WatchContentView: View {
         .buttonStyle(.plain)
         .background(palette.blue,
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var disconnectButton: some View {
+        Button {
+            session.disconnect()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("Koppla från")
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+            .frame(maxWidth: .infinity, minHeight: 30)
+            .foregroundStyle(palette.red)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(palette.card,
+                    in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(palette.separator, lineWidth: 0.5)
+        }
+        .disabled(service.busy)
+    }
+
+    private func handleOpenURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "obdlevel",
+              url.host?.lowercased() == "connect" else { return }
+
+        if remoteMode { page = 1 }
+        session.connectNow()
     }
 
     private func actionButton(title: String,

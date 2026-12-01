@@ -54,7 +54,7 @@ with jadx. Nothing here is guessed.
 | One-tap **Normal** | implemented — `03C8` level on, watch live heights, `03CE`/`03CF` axle charge if a corner is still low |
 | Normal-height target | captured at Slam start; can be saved/updated from the overview |
 | Live wheel heights | `2B8E`–`2B91`, 1 byte × 2.1 mm, refreshed every 2 s |
-| Apple Watch app (B26) | standalone watchOS app: iOS-style UI, heights page, controls page, auto-connect settings, level toggle |
+| Apple Watch app (B27) | standalone watchOS app: iOS-style UI, heights page, controls page, watch-face complication, auto-connect settings, level toggle |
 | Fault codes (module 34) | read-only `19 02 FF` in Diagnostik |
 | Identify a routine by measuring (`Mät & mappa`) | works — runs 8 s, measures the corners, assigns the role |
 | Security access (`27 01`/`27 02`) | implemented, key algorithm must be supplied |
@@ -780,7 +780,7 @@ Every read pass also writes one line with all channels:
 **Kopiera allt** / **Dela** in Diagnostik exports the full retained log (2500 lines) with a header:
 
 ```
-OBDLevel B26 · iOS
+OBDLevel B27 · iOS
 tid: 2026-11-26 18:30:06
 adapter: OBDeleven · gen 3
 länk: FFE1 writeNoResp+notify · ramad · med kvittens
@@ -850,7 +850,8 @@ WatchBridge steps:
    Utvecklarläge**, turn it on, restart and confirm. Return to WatchBridge and click **Check again**.
 4. Sign in with the Apple ID, choose the unsigned IPA, and start signing/installing.
 5. Open **Level** on the Watch. If it is missing, verify that the IPA contains
-   `Watch/OBDLevelWatch.app` and that WatchBridge reported the watch step as successful.
+   `Watch/OBDLevelWatch.app` and that WatchBridge reported the watch step as successful. The
+   complication lives inside the watch app at `Watch/OBDLevelWatch.app/PlugIns/OBDLevelWatchWidgets.appex`.
 
 The iPhone and Watch both talk directly to the adapter. Only one BLE central can hold the OBDeleven
 adapter at a time, so close/force-quit the phone app (or disconnect it) before letting the Watch
@@ -869,7 +870,10 @@ To add the Watch app manually, create a watchOS App target named `OBDLevelWatch`
 ID to `com.dot.obdlevel.watchkitapp`, add `OBDLevelWatch/` plus `OBDLevel/Transport` and
 `OBDLevel/Vehicle`, and add the generated watch app to the iOS target's **Embed Watch Content**
 phase under `Watch/`. The watch needs the explicit `OBDLevelWatch/Info.plist` keys `WKApplication`,
-`WKCompanionAppBundleIdentifier` and `CFBundleIconName`.
+`WKCompanionAppBundleIdentifier` and `CFBundleIconName`. For the complication, add a watchOS Widget
+Extension named `OBDLevelWatchWidgets` with bundle ID `com.dot.obdlevel.watchkitapp.widgets`, point
+it at `OBDLevelWatchWidgets/`, and embed it in the watch app (PlugIns). It needs the
+`com.apple.widgetkit-extension` extension point and the watch app needs the `obdlevel` URL scheme.
 
 ### Entitlements / permissions
 
@@ -954,7 +958,7 @@ either talks to the adapter or, in demo mode, to a local simulation.
 - DID scanner (`F180`, count 32) and routine scanner (`31 03`, start/count).
 - Demo mode and reset.
 
-### Watch app (B26)
+### Watch app (B27)
 
 The watch app is standalone: it talks directly to the OBDeleven adapter and does not need the phone
 app running. It is embedded in the same IPA and installed by WatchBridge.
@@ -966,12 +970,18 @@ app running. It is embedded in the same IPA and installed by WatchBridge.
   pressure or hidden extras. Swipe left for controls, swipe right to return.
 - **Page 2 — Kontroll:** `SÄNK` (Slam) and `HÖJ` (Normal), plus a `Nivåreglering` toggle. The toggle
   sends `03D4`/`03C8` directly and reflects the app's own belief; the ECU has no readable flag.
-  While a move runs, `SÄNK`/`HÖJ` are replaced by `STOPPA`.
+  While a move runs, `SÄNK`/`HÖJ` are replaced by `STOPPA`. A `Koppla från` button below the level
+  row releases the adapter without opening settings.
+- **Watch-face complication:** add the `Level` complication (circular, corner, rectangular or inline)
+  to a watch face or the Smart Stack. It is a launcher, not a live gauge: tapping it opens the watch
+  app and runs an explicit connect, even when `Auto-anslut` is off or the app was disconnected.
+  Widgets never touch BLE in the background.
 - **Inställningar** (gear icon, or the `Anslut` button when offline):
   - `Auto-anslut` — scan and connect as soon as the app opens. Off means you tap `Anslut` yourself.
   - `Kom ihåg adapter` — prefer the adapter used last time if several are in range.
-  - `Anslut` / `Koppla` — connect now, or release the adapter so the phone can use it. `Koppla`
-    pauses auto-connect until you tap `Anslut` again.
+  - `Anslut` / `Koppla från` — connect now, or release the adapter so the phone can use it.
+    `Koppla från` pauses auto-connect until you tap `Anslut` again or open the app from its
+    complication.
   - `Öppna Kontroll först` — remote mode: starts on page 2 and makes the action buttons taller.
   - `Haptik` — success/failure taps after Slam, Normal, level switch and saved normal height.
   - `Spara normalhöjd` — capture the current four heights as the Normal target.
@@ -994,10 +1004,13 @@ app running. It is embedded in the same IPA and installed by WatchBridge.
   dims; raise the wrist to wake it. Battery use goes up, so keep the charger handy.
 - Auto-connect reopens the adapter in a few seconds after a wrist raise. `Öppna Kontroll först` is
   intended for this use.
+- The `Level` complication is the fastest way in from the watch face: one tap opens the app and
+  connects. Add it via watch-face edit → complication slot → `Level`.
+- Use `Koppla från` on the controls page (or in `Inställningar`) before giving the adapter back to
+  the phone. The header then shows `FRÅNKOPPLAD`, and the controls page offers `Anslut adapter`.
 - Keep the watch on the wrist. Once taken off, wrist detection locks it, and leaving a watch in a hot
   car is bad for the battery.
-- The adapter can only serve one central. Force-quit the phone app before relying on the watch, and
-  use `Koppla` in the watch settings before handing the adapter back to the phone.
+- The adapter can only serve one central. Force-quit the phone app before relying on the watch.
 
 ### Demo mode
 
@@ -1281,18 +1294,18 @@ This is a diagnostic tool, not a toy. A wrong RID can command a valve or a compr
   session manager on top.
 - **No background operation.** iOS suspends BLE when the app leaves the foreground unless you add
   the bluetooth-central background mode, which this doesn't declare.
-- **B26 has not been tested on the car yet.** B21 proved that routines start (`71 01` for `03CB`,
+- **B27 has not been tested on the car yet.** B21 proved that routines start (`71 01` for `03CB`,
   `03CC`, `03D4`, `03C8`, `03DD`) once `10 03` is sent immediately before `31 01`; B22 was built but
   never installed. B23 adds the saved normal-height target, a 45 s height watch and the
-  `03CE`/`03CF` axle charges; B24–B26 add the standalone watch app, now with an iOS-style UI,
-  auto-connect settings and a remote mode. None of it has run on the car yet.
-  Treat the first Slam → Normal as a test and copy the log whatever happens. Do not drive until
+  `03CE`/`03CF` axle charges; B24–B27 add the standalone watch app, now with an iOS-style UI,
+  auto-connect settings, a remote mode and a watch-face complication. None of it has run on the car
+  yet. Treat the first Slam → Normal as a test and copy the log whatever happens. Do not drive until
   Normal reports `normalhöjd nådd` (or run Normal again / save a correct target if it says
   `INTE klar`).
 - **The watch app is untested on hardware.** It compiles and is embedded, but the BLE loop, the
-  freshness thresholds, auto-connect/preferred adapter, the appearance switch, remote mode and the
-  Slam/Normal calls have only been reviewed, not run against the car. The watch cannot export logs;
-  use the phone app's Diagnostik for anything you need to keep.
+  freshness thresholds, auto-connect/preferred adapter, the appearance switch, remote mode, the
+  complication deep link and the Slam/Normal calls have only been reviewed, not run against the car.
+  The watch cannot export logs; use the phone app's Diagnostik for anything you need to keep.
 - **One BLE central at a time.** The phone and watch cannot both hold the OBDeleven adapter. Close
   or force-quit the phone app before the watch connects, and vice versa.
 - **Free-account watch installs expire after 7 days.** WatchBridge can renew them, but the app must
