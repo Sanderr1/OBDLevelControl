@@ -6,7 +6,10 @@ on:
 
 jobs:
   ios:
-    runs-on: macos-15
+    # Intel has far shorter queues than the arm64 macos-15 image; the project
+    # only needs Xcode 16 + the iOS 17/watchOS 10 SDKs, so architecture does
+    # not matter for an unsigned build.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
