@@ -41,11 +41,12 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$WATCH/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :WKApplication' "$WATCH/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$WATCH/Info.plist"
-          WIDGET="$WATCH/PlugIns/OBDLevelWatchWidgets.appex"
-          echo "widget: $WIDGET"
-          test -d "$WIDGET"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$WIDGET/Info.plist"
-          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$WIDGET/Info.plist"
+          if [ -d "$WATCH/PlugIns" ]; then
+            echo "unexpected PlugIns in B28 watch app:"
+            find "$WATCH/PlugIns" -maxdepth 2 -print
+            exit 1
+          fi
+          echo "B28 watch app has no nested extension (WatchBridge-safe)"
 
       - name: Package .ipa (unsigned, for WatchBridge / Sideloadly)
         run: |
