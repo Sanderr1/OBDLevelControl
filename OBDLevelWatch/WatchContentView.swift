@@ -108,20 +108,6 @@ struct WatchContentView: View {
                 grid(stale: stale)
                 buttons(canMove: canMove)
 
-                if service.canStop {
-                    Button {
-                        session.stopMove()
-                    } label: {
-                        Text("STOPPA")
-                            .font(.system(size: 12, weight: .heavy))
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.white)
-                    .background(Color.red.opacity(0.82),
-                                in: RoundedRectangle(cornerRadius: 9))
-                }
-
                 Text(statusLine(now: now))
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(service.busy ? Color.primary : Color.secondary)
@@ -253,19 +239,41 @@ struct WatchContentView: View {
 
     // MARK: - Controls
 
+    @ViewBuilder
     private func buttons(canMove: Bool) -> some View {
-        HStack(spacing: 6) {
-            moveButton(title: "SÄNK",
-                       icon: "arrow.down",
-                       tint: .red,
-                       enabled: canMove) {
-                pendingMove = .slam
+        // While a move is running the two move buttons are disabled anyway;
+        // replacing them with STOPPA keeps the abort control on screen
+        // instead of below the fold.
+        if service.canStop {
+            Button {
+                session.stopMove()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 12, weight: .heavy))
+                    Text("STOPPA")
+                        .font(.system(size: 13, weight: .heavy))
+                }
+                .frame(maxWidth: .infinity, minHeight: 36)
             }
-            moveButton(title: "HÖJ",
-                       icon: "arrow.up",
-                       tint: .green,
-                       enabled: canMove) {
-                pendingMove = .normal
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .background(Color.red.opacity(0.82),
+                        in: RoundedRectangle(cornerRadius: 11))
+        } else {
+            HStack(spacing: 6) {
+                moveButton(title: "SÄNK",
+                           icon: "arrow.down",
+                           tint: .red,
+                           enabled: canMove) {
+                    pendingMove = .slam
+                }
+                moveButton(title: "HÖJ",
+                           icon: "arrow.up",
+                           tint: .green,
+                           enabled: canMove) {
+                    pendingMove = .normal
+                }
             }
         }
     }
