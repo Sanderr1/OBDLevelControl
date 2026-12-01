@@ -54,6 +54,7 @@ with jadx. Nothing here is guessed.
 | One-tap **Normal** | implemented — `03C8` level on, watch live heights, `03CE`/`03CF` axle charge if a corner is still low |
 | Normal-height target | captured at Slam start; can be saved/updated from the overview |
 | Live wheel heights | `2B8E`–`2B91`, 1 byte × 2.1 mm, refreshed every 2 s |
+| Apple Watch app (B24) | standalone watchOS app in the same IPA: four heights, freshness, SÄNK/HÖJ |
 | Fault codes (module 34) | read-only `19 02 FF` in Diagnostik |
 | Identify a routine by measuring (`Mät & mappa`) | works — runs 8 s, measures the corners, assigns the role |
 | Security access (`27 01`/`27 02`) | implemented, key algorithm must be supplied |
@@ -779,7 +780,7 @@ Every read pass also writes one line with all channels:
 **Kopiera allt** / **Dela** in Diagnostik exports the full retained log (2500 lines) with a header:
 
 ```
-OBDLevel B23 · luftfjädring
+OBDLevel B24 · watch
 tid: 2026-11-26 18:30:06
 adapter: OBDeleven · gen 3
 länk: FFE1 writeNoResp+notify · ramad · med kvittens
@@ -796,9 +797,10 @@ status: Normal klar · normalhöjd nådd · …
 
 ### Requirements
 
-- macOS with Xcode 15+ (iOS 17 SDK)
-- iOS 17 device (**the simulator has no Bluetooth**)
+- macOS with Xcode 16+ (iOS 17 + watchOS 10 SDK) for a local build
+- iOS 17 device and, for the watch, watchOS 10 or later (**the simulator has no Bluetooth**)
 - 2nd-gen OBDeleven adapter
+- For the Windows flow: GitHub Actions builds the unsigned IPA; WatchBridge installs it
 
 ### With XcodeGen
 
@@ -809,13 +811,50 @@ xcodegen generate
 open OBDLevel.xcodeproj
 ```
 
-Set your signing team, pick your iPhone, run.
+Set your signing team, pick your iPhone, run. The `OBDLevel` scheme builds the iPhone app and
+embeds `OBDLevelWatch.app` under `OBDLevel.app/Watch/`.
 
 The icon lives in `OBDLevel/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` — a single
 1024×1024, 24-bit PNG with no alpha channel (alpha makes `actool` complain). `project.yml` sets
 `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon`; drop in your own PNG with the same name to replace
 it. The current one is the white Avant silhouette with cyan up/down chevrons (same file kept in
 `docs/icon.png`).
+
+### GitHub Actions + Windows install
+
+`.github/workflows/build.yml` builds an unsigned IPA on a macOS runner and checks that it contains
+both the phone app and the watch app:
+
+```
+Payload/OBDLevel.app/Watch/OBDLevelWatch.app
+```
+
+Download the `OBDLevel-ipa` artifact from the run. On Windows, install it with
+[WatchBridge](https://github.com/AdminZachary/WatchBridge/releases/latest) 0.1.8 or newer, **not**
+with Sideloadly:
+
+- WatchBridge prepares Developer Mode on the Watch, signs the IPA with your Apple ID, installs the
+  iPhone app, then installs the embedded watch app.
+- It needs iTunes or the Apple Devices app (Apple Mobile Device Service), WebView2, a USB cable for
+  the first Developer Mode setup, and an iPhone already paired with the Watch.
+- A free Apple ID works, but the profile expires after 7 days; renew/reinstall through WatchBridge.
+  A paid developer account lasts a year.
+- Sideloadly 0.72 is known to strip the embedded watch app, and free Sideloadly accounts are not
+  supported for watch apps. Do not use Sideloadly for this IPA.
+
+WatchBridge steps:
+
+1. Connect the paired iPhone over USB and select it.
+2. Pair the Watch and confirm the trust prompt on the Watch.
+3. Request the Developer Mode switch. On the Watch, open **Inställningar → Integritet och säkerhet →
+   Utvecklarläge**, turn it on, restart and confirm. Return to WatchBridge and click **Check again**.
+4. Sign in with the Apple ID, choose the unsigned IPA, and start signing/installing.
+5. Open **Level** on the Watch. If it is missing, verify that the IPA contains
+   `Watch/OBDLevelWatch.app` and that WatchBridge reported the watch step as successful.
+
+The iPhone and Watch both talk directly to the adapter. Only one BLE central can hold the OBDeleven
+adapter at a time, so close/force-quit the phone app (or disconnect it) before letting the Watch
+connect. The Watch app does not need the phone app running.
 
 ### Without XcodeGen
 
@@ -826,9 +865,16 @@ it. The current one is the white Avant silhouette with cyan up/down chevrons (sa
    `Connects to the OBDeleven adapter to read suspension heights and run routines.`
 5. Build.
 
+To add the Watch app manually, create a watchOS App target named `OBDLevelWatch`, set its bundle
+ID to `com.dot.obdlevel.watchkitapp`, add `OBDLevelWatch/` plus `OBDLevel/Transport` and
+`OBDLevel/Vehicle`, and add the generated watch app to the iOS target's **Embed Watch Content**
+phase under `Watch/`. The watch needs the explicit `OBDLevelWatch/Info.plist` keys `WKApplication`,
+`WKCompanionAppBundleIdentifier` and `CFBundleIconName`.
+
 ### Entitlements / permissions
 
-Only Bluetooth. No background modes needed — the app must be in the foreground to hold the link.
+Only Bluetooth on both targets. The phone app must be in the foreground to hold the link, and the
+Watch stops its 2 s polling when the app dims. No background modes are declared.
 
 ---
 

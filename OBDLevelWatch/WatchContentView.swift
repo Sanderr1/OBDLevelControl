@@ -8,6 +8,7 @@ struct WatchContentView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var pendingMove: Move?
+    @State private var showMenu = false
 
     private enum Move: String, Identifiable {
         case slam
@@ -52,6 +53,44 @@ struct WatchContentView: View {
                 )
             }
         }
+        .sheet(isPresented: $showMenu) {
+            watchMenu
+        }
+    }
+
+    /// watchOS has no `Menu`, so the two secondary actions live in a sheet.
+    private var watchMenu: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                Button {
+                    showMenu = false
+                    session.retry()
+                } label: {
+                    Label("Läs nu", systemImage: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    showMenu = false
+                    Task { await session.saveNormalHeight() }
+                } label: {
+                    Label("Spara normalhöjd", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                }
+                .buttonStyle(.bordered)
+
+                Button("Stäng") {
+                    showMenu = false
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 4)
+        }
+        .background(Color.black.ignoresSafeArea())
     }
 
     private func content(now: Date) -> some View {
@@ -116,17 +155,8 @@ struct WatchContentView: View {
                 .monospacedDigit()
                 .foregroundStyle(ageColor(age))
 
-            Menu {
-                Button {
-                    session.retry()
-                } label: {
-                    Label("Läs nu", systemImage: "arrow.clockwise")
-                }
-                Button {
-                    Task { await session.saveNormalHeight() }
-                } label: {
-                    Label("Spara normalhöjd", systemImage: "square.and.arrow.down")
-                }
+            Button {
+                showMenu = true
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.system(size: 13, weight: .bold))
