@@ -41,7 +41,16 @@ jobs:
             echo "::error::xcodebuild.log saknas"
             exit 0
           fi
+          if ! grep -q "BUILD FAILED" xcodebuild.log; then
+            echo "Bygget lyckades – inga byggfel att publicera."
+            exit 0
+          fi
+          # appintentsnltrainingprocessor logs this even on successful builds;
+          # the SSU YAML/NLU assets are still written. Treat it as a warning.
+          grep -q "appintentsnltrainingprocessor.*Unable to parse extract.actionsdata" xcodebuild.log \
+            && echo "::warning::AppIntents NL-training kunde inte läsa extract.actionsdata (SSU-assets skrevs ändå)"
           grep -n -E "error: |fatal error:|The following build commands failed|BUILD FAILED" xcodebuild.log \
+            | grep -v "appintentsnltrainingprocessor.*Unable to parse extract.actionsdata" \
             | head -n 20 > build-errors.txt
           if [ -s build-errors.txt ]; then
             echo "### Byggfel" >> "$GITHUB_STEP_SUMMARY"
@@ -57,7 +66,9 @@ jobs:
 
       - name: Verify embedded watch app and B29 assets
         run: |
-          set -uo pipefail
+          # No `pipefail` here: `find | head` and `grep -q` legitimately close
+          # pipes early, which would otherwise look like a verification failure.
+          set -u
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
           WATCH="$APP/Watch/OBDLevelWatch.app"
           echo "app: $APP"
@@ -74,12 +85,44 @@ jobs:
             fi
           }
 
+          # Scan the whole Mach-O, including Swift metadata/symbol tables.
+          # `strings | grep -q` is unreliable: grep exits on the first match,
+          # strings gets SIGPIPE, and `pipefail` turns a match into a failure.
+          check_binary() {
+            local label="$1" file="$2" needle="$3"
+            if [ ! -f "$file" ]; then
+              echo "::error::$label: executable missing: $file"
+              FAIL=1
+            elif grep -a -q -- "$needle" "$file"; then
+              echo "OK $label contains $needle"
+            else
+              echo "::error::$label is missing $needle"
+              FAIL=1
+            fi
+          }
+
+          if [ -z "$APP" ] || [ ! -d "$APP" ]; then
+            echo "::error::no app bundle in build/Build/Products/Release-iphoneos"
+            exit 1
+          fi
           if [ -d "$WATCH" ]; then
             echo "OK watch app exists"
           else
             echo "::error::missing watch app: $WATCH"
             FAIL=1
           fi
+
+          APP_EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist" 2>/dev/null || true)
+          WATCH_EXE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$WATCH/Info.plist" 2>/dev/null || true)
+          echo "phone executable: '$APP_EXE'"
+          echo "watch executable: '$WATCH_EXE'"
+          if [ -z "$WATCH_EXE" ]; then
+            echo "::error::watch CFBundleExecutable is empty"
+            WATCH_EXE=OBDLevelWatch
+          fi
+          ls -la "$APP" || true
+          ls -la "$WATCH" || true
+          file "$APP/$APP_EXE" "$WATCH/$WATCH_EXE" || true
 
           check_value "watch CFBundleIdentifier" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$WATCH/Info.plist" 2>&1)" "com.dot.obdlevel.watchkitapp"
           check_value "watch WKApplication" "$(/usr/libexec/PlistBuddy -c 'Print :WKApplication' "$WATCH/Info.plist" 2>&1)" "true"
@@ -89,6 +132,10 @@ jobs:
           WATCH_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$WATCH/Info.plist")
           check_value "app CFBundleVersion" "$APP_VERSION" "29"
           check_value "watch CFBundleVersion" "$WATCH_VERSION" "29"
+
+          # Swedish App Shortcut phrases must be trained for sv, not en.
+          check_value "phone CFBundleDevelopmentRegion" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDevelopmentRegion' "$APP/Info.plist" 2>&1)" "sv"
+          check_value "watch CFBundleDevelopmentRegion" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDevelopmentRegion' "$WATCH/Info.plist" 2>&1)" "sv"
 
           # B29 ships no nested WidgetKit extension: WatchBridge rewrites
           # CFBundleIdentifier but not WKAppBundleIdentifier.
@@ -110,27 +157,35 @@ jobs:
 
           # Prove the new code is in the binaries, not only in the source tree.
           for needle in "siri.pendingCommand" "SlamCarIntent" "LevelControlOnIntent"; do
-            if strings "$APP/OBDLevel" | grep -q "$needle"; then
-              echo "OK phone binary contains $needle"
-            else
-              echo "::error::phone binary is missing $needle"
-              FAIL=1
-            fi
+            check_binary "phone binary" "$APP/$APP_EXE" "$needle"
           done
           for needle in "LevelComplicationDataSource" "com.dot.obdlevel.connect"; do
-            if strings "$WATCH/OBDLevelWatch" | grep -q "$needle"; then
-              echo "OK watch binary contains $needle"
-            else
-              echo "::error::watch binary is missing $needle"
-              FAIL=1
-            fi
+            check_binary "watch binary" "$WATCH/$WATCH_EXE" "$needle"
           done
 
-          if [ -d "$APP/Metadata.appintents" ]; then
+          META="$APP/Metadata.appintents"
+          if [ -d "$META" ]; then
             echo "OK Metadata.appintents"
-            ls -la "$APP/Metadata.appintents"
+            ls -laR "$META"
+            for f in extract.actionsdata root.ssu.yaml; do
+              if [ -s "$META/$f" ]; then
+                echo "OK $f ($(wc -c < "$META/$f") bytes)"
+              else
+                echo "::error::missing or empty Metadata.appintents/$f"
+                FAIL=1
+              fi
+            done
+            if [ -d "$META/nlu" ]; then
+              echo "OK nlu assets"
+            else
+              echo "::error::missing Metadata.appintents/nlu (Siri training assets)"
+              FAIL=1
+            fi
+            echo "--- root.ssu.yaml ---"
+            cat "$META/root.ssu.yaml" 2>/dev/null || true
+            echo "--- end root.ssu.yaml ---"
           else
-            echo "::error::missing $APP/Metadata.appintents"
+            echo "::error::missing $META"
             FAIL=1
           fi
 
@@ -140,9 +195,17 @@ jobs:
           fi
           echo "B29 verification passed"
 
+      - name: Upload diagnostic app bundle
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OBDLevel-b29-app-diagnostic
+          path: build/Build/Products/Release-iphoneos/OBDLevel.app
+          if-no-files-found: ignore
+
       - name: Package .ipa (unsigned, for WatchBridge / Sideloadly)
         run: |
-          set -euo pipefail
+          set -eu
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
           echo "app: $APP"
           mkdir -p out/Payload
