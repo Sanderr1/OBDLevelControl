@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import WatchKit
 
 /// Owns the watch's BLE/ECU connection loop.
 ///
@@ -21,16 +22,76 @@ final class WatchSession: ObservableObject {
     @Published private(set) var lastError: String?
     @Published private(set) var isReading = false
 
+    // MARK: Settings
+
+    /// Scan automatically when the app opens. Off means the user starts the
+    /// connection from the settings sheet (for example to save watch battery).
+    @Published var autoConnect: Bool {
+        didSet {
+            UserDefaults.standard.set(autoConnect, forKey: DefaultsKey.autoConnect)
+            if autoConnect {
+                paused = false
+            }
+            if !autoConnect && !transport.ready {
+                transport.stopScan()
+                lastScanAt = nil
+            }
+        }
+    }
+
+    /// Try the adapter used last time before any other OBDeleven in range.
+    @Published var rememberAdapter: Bool {
+        didSet {
+            UserDefaults.standard.set(rememberAdapter, forKey: DefaultsKey.rememberAdapter)
+        }
+    }
+
+    /// Success/failure taps for moves and the level switch.
+    @Published var hapticsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(hapticsEnabled, forKey: DefaultsKey.haptics)
+        }
+    }
+
+    @Published private(set) var lastAdapterName: String
+
+    /// True after "Koppla" until the user connects again, so auto-connect does
+    /// not immediately grab the adapter back from the phone.
+    @Published private(set) var paused = false
+
+    /// True while the user has asked for a connection in this app session,
+    /// even if automatic scanning is turned off.
+    @Published private var manualConnectRequested = false
+
     private var loopTask: Task<Void, Never>?
     private var lastScanAt: Date?
     private var lastConnectAt: Date?
     private var lastECUAttemptAt: Date?
     private var lastAttemptedDevice: UUID?
+    private var attemptingDeviceID: UUID?
+    private var attemptingDeviceName: String?
     private var lastReadingsID: UUID?
 
+    private enum DefaultsKey {
+        static let autoConnect = "watch.autoConnect"
+        static let rememberAdapter = "watch.rememberAdapter"
+        static let haptics = "watch.haptics"
+        static let lastAdapterID = "watch.lastAdapterID"
+        static let lastAdapterName = "watch.lastAdapterName"
+    }
+
     init(transport: OBDelevenTransport, service: LevelControlService) {
+        let defaults = UserDefaults.standard
         self.transport = transport
         self.service = service
+        self.autoConnect = defaults.object(forKey: DefaultsKey.autoConnect) as? Bool ?? true
+        self.rememberAdapter = defaults.object(forKey: DefaultsKey.rememberAdapter) as? Bool ?? true
+        self.hapticsEnabled = defaults.object(forKey: DefaultsKey.haptics) as? Bool ?? true
+        self.lastAdapterName = defaults.string(forKey: DefaultsKey.lastAdapterName) ?? ""
+    }
+
+    var isConnectionAllowed: Bool {
+        !paused && (autoConnect || manualConnectRequested)
     }
 
     func start() {
@@ -49,11 +110,16 @@ final class WatchSession: ObservableObject {
     func stop() {
         loopTask?.cancel()
         loopTask = nil
+        transport.stopScan()
     }
 
     /// Header refresh button: read if connected, open the ECU if only BLE is up,
-    /// otherwise start a fresh scan.
+    /// otherwise start a fresh scan. A manual tap also works when automatic
+    /// scanning is turned off.
     func retry() {
+        paused = false
+        manualConnectRequested = true
+        if loopTask == nil { start() }
         if transport.ready {
             if service.ecuOpen {
                 Task { await self.readOnce() }
@@ -62,8 +128,46 @@ final class WatchSession: ObservableObject {
             }
         } else {
             lastScanAt = nil
+            lastConnectAt = nil
+            lastAttemptedDevice = nil
             transport.startScan()
         }
+    }
+
+    /// Settings "Anslut": bypass the auto-connect setting once and retry now.
+    func connectNow() {
+        paused = false
+        manualConnectRequested = true
+        if loopTask == nil { start() }
+        lastScanAt = nil
+        lastConnectAt = nil
+        lastECUAttemptAt = nil
+        lastAttemptedDevice = nil
+        lastError = nil
+        notice = nil
+
+        if transport.ready {
+            if service.ecuOpen {
+                Task { await self.readOnce() }
+            } else {
+                Task { await self.connectECU() }
+            }
+        } else {
+            transport.startScan()
+        }
+    }
+
+    /// Settings "Koppla från": release the adapter so the phone app can use it.
+    func disconnect() {
+        guard !service.busy else { return }
+        paused = true
+        manualConnectRequested = false
+        transport.stopScan()
+        transport.disconnect()
+        lastGoodRead = nil
+        lastReadingsID = nil
+        notice = nil
+        lastError = nil
     }
 
     func slam() async {
@@ -73,6 +177,7 @@ final class WatchSession: ObservableObject {
         await service.slam()
         notice = service.statusLine
         noteReadings()
+        playHaptic(service.statusLine.contains("Slam klar") ? .success : .failure)
     }
 
     func normal() async {
@@ -82,6 +187,17 @@ final class WatchSession: ObservableObject {
         await service.normalLevel()
         notice = service.statusLine
         noteReadings()
+
+        if service.statusLine.contains("normalhöjd nådd") {
+            playHaptic(.success)
+        } else if service.statusLine.contains("INTE klar")
+                    || service.statusLine.contains("kunde inte")
+                    || service.statusLine.contains("nekades")
+                    || service.statusLine.contains("saknar") {
+            playHaptic(.failure)
+        } else {
+            playHaptic(.click)
+        }
     }
 
     func stopMove() {
@@ -97,6 +213,7 @@ final class WatchSession: ObservableObject {
         await service.setLevelControl(on)
         notice = service.statusLine
         noteReadings()
+        playHaptic(service.levelControlEnabled == on ? .success : .failure)
     }
 
     /// Saves the current four heights as the target Normal aims for. Needed on
@@ -107,6 +224,7 @@ final class WatchSession: ObservableObject {
         await service.saveNormalHeight()
         notice = service.statusLine
         noteReadings()
+        playHaptic(service.statusLine.contains("sparad") ? .success : .failure)
     }
 
     // MARK: - Connection loop
@@ -115,6 +233,14 @@ final class WatchSession: ObservableObject {
         // Slam/Normal read the heights themselves every couple of seconds.
         // Pick those values up even while `busy` blocks our own polling.
         noteReadings()
+
+        // Remember the adapter only once the connection actually came up.
+        if transport.ready, let id = attemptingDeviceID {
+            rememberConnectedAdapter(id: id,
+                                    name: attemptingDeviceName ?? transport.connectedName)
+            attemptingDeviceID = nil
+            attemptingDeviceName = nil
+        }
 
         guard transport.ready else {
             if service.ecuOpen { service.handleDisconnect() }
@@ -140,6 +266,8 @@ final class WatchSession: ObservableObject {
 
     private func connectWhenPossible() {
         guard !transport.ready else { return }
+        guard !paused else { return }
+        guard autoConnect || manualConnectRequested else { return }
 
         if transport.devices.isEmpty {
             let now = Date()
@@ -150,9 +278,12 @@ final class WatchSession: ObservableObject {
             return
         }
 
-        let device = transport.devices.first {
-            $0.name.localizedCaseInsensitiveContains("obdeleven")
-        } ?? transport.devices[0]
+        let preferred = preferredDeviceID
+        let device = transport.devices.first(where: { $0.id == preferred })
+            ?? transport.devices.first {
+                $0.name.localizedCaseInsensitiveContains("obdeleven")
+            }
+            ?? transport.devices[0]
 
         let now = Date()
         if lastAttemptedDevice == device.id,
@@ -161,8 +292,30 @@ final class WatchSession: ObservableObject {
             return
         }
         lastAttemptedDevice = device.id
+        attemptingDeviceID = device.id
+        attemptingDeviceName = device.name
         lastConnectAt = now
         transport.connect(device.id)
+    }
+
+    private var preferredDeviceID: UUID? {
+        guard rememberAdapter,
+              let raw = UserDefaults.standard.string(forKey: DefaultsKey.lastAdapterID) else {
+            return nil
+        }
+        return UUID(uuidString: raw)
+    }
+
+    private func rememberConnectedAdapter(id: UUID, name: String) {
+        let defaults = UserDefaults.standard
+        defaults.set(id.uuidString, forKey: DefaultsKey.lastAdapterID)
+        defaults.set(name, forKey: DefaultsKey.lastAdapterName)
+        lastAdapterName = name
+    }
+
+    private func playHaptic(_ type: WKInterfaceDevice.WKHapticType) {
+        guard hapticsEnabled else { return }
+        WKInterfaceDevice.current().play(type)
     }
 
     private func connectECU() async {
