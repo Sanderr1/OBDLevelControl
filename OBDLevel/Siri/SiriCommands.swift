@@ -80,25 +80,23 @@ struct LevelControlOnIntent: AppIntent {
 /// Every phrase must contain `\(.applicationName)`.
 struct OBDLevelShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        [
-            AppShortcut(
-                intent: SlamCarIntent(),
-                phrases: [
-                    "Sänk bilen med \(.applicationName)",
-                    "Sänk bilen i \(.applicationName)"
-                ],
-                shortTitle: "Sänk bilen",
-                systemImageName: "arrow.down.circle"
-            ),
-            AppShortcut(
-                intent: LevelControlOnIntent(),
-                phrases: [
-                    "Sätt på nivåregleringen med \(.applicationName)",
-                    "Slå på nivåreglering i \(.applicationName)"
-                ],
-                shortTitle: "Nivåreglering på",
-                systemImageName: "car.circle"
-            )
-        ]
+        AppShortcut(
+            intent: SlamCarIntent(),
+            phrases: [
+                "Sänk bilen med \(.applicationName)",
+                "Sänk bilen i \(.applicationName)"
+            ],
+            shortTitle: "Sänk bilen",
+            systemImageName: "arrow.down.circle"
+        )
+        AppShortcut(
+            intent: LevelControlOnIntent(),
+            phrases: [
+                "Sätt på nivåregleringen med \(.applicationName)",
+                "Slå på nivåreglering i \(.applicationName)"
+            ],
+            shortTitle: "Nivåreglering på",
+            systemImageName: "car.circle"
+        )
     }
 }
