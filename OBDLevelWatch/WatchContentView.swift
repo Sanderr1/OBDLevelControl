@@ -9,6 +9,7 @@ struct WatchContentView: View {
 
     @AppStorage("watch.appearance") private var appearanceRaw = WatchAppearance.dark.rawValue
     @AppStorage("watch.remoteMode") private var remoteMode = false
+    @AppStorage("watch.largeUI") private var largeUI = true
 
     @State private var pendingMove: Move?
     @State private var showSettings = false
@@ -28,6 +29,17 @@ struct WatchContentView: View {
     private var palette: WatchPalette {
         .make(appearance)
     }
+
+    // B29 display metrics. Large is the default because the 30 pt tiles were
+    // hard to read at a glance; the toggle keeps the compact layout available.
+    private var labelSize: CGFloat { largeUI ? 10.5 : 9.5 }
+    private var valueSize: CGFloat { largeUI ? 36 : 30 }
+    private var unitSize: CGFloat { largeUI ? 10 : 9 }
+    private var tileInset: CGFloat { largeUI ? 7 : 9 }
+    private var actionTitleSize: CGFloat { largeUI ? 18 : 16 }
+    private var actionSubtitleSize: CGFloat { largeUI ? 10 : 9 }
+    private var actionIconSize: CGFloat { largeUI ? 17 : 15 }
+    private var actionHeight: CGFloat { largeUI ? 78 : (remoteMode ? 68 : 60) }
 
     private var appearanceBinding: Binding<WatchAppearance> {
         Binding(
@@ -57,6 +69,10 @@ struct WatchContentView: View {
         }
         .onOpenURL { url in
             handleOpenURL(url)
+        }
+        .onContinueUserActivity("com.dot.obdlevel.connect") { _ in
+            if remoteMode { page = 1 }
+            session.connectNow()
         }
         .alert(item: $pendingMove) { move in
             switch move {
@@ -92,7 +108,7 @@ struct WatchContentView: View {
 
     private var layout: some View {
         VStack(spacing: 5) {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            TimelineView(.periodic(from: .now, by: 2)) { context in
                 header(now: context.date)
             }
 
@@ -169,6 +185,7 @@ struct WatchContentView: View {
         }
         if !service.ecuOpen { return "ANSLUTER" }
         if service.busy { return "ARBETAR" }
+        if !session.heightUpdates { return "MANUELL" }
         guard let last = session.lastGoodRead else { return "VÄNTAR" }
         if now.timeIntervalSince(last) > 8 { return "FÖRÅLDRAT" }
         return "LIVE"
@@ -181,6 +198,7 @@ struct WatchContentView: View {
         }
         if !service.ecuOpen { return palette.orange }
         if service.busy { return palette.blue }
+        if !session.heightUpdates { return palette.blue }
         guard let last = session.lastGoodRead else { return palette.yellow }
         if now.timeIntervalSince(last) > 8 { return palette.orange }
         return palette.green
@@ -218,9 +236,12 @@ struct WatchContentView: View {
     // MARK: - Heights page
 
     private func heightsPage() -> some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let stale = session.lastGoodRead
-                .map { context.date.timeIntervalSince($0) > 8 } ?? true
+        TimelineView(.periodic(from: .now, by: 2)) { context in
+            // Manual mode keeps the last values visible without flashing the
+            // orange stale warning every time the age passes eight seconds.
+            let stale = session.heightUpdates
+                && (session.lastGoodRead
+                    .map { context.date.timeIntervalSince($0) > 8 } ?? true)
 
             GeometryReader { geo in
                 let gap: CGFloat = 6
@@ -250,7 +271,7 @@ struct WatchContentView: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 3) {
                 Text(slot.title)
-                    .font(.system(size: 9.5, weight: .medium))
+                    .font(.system(size: labelSize, weight: .medium))
                     .foregroundStyle(palette.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -268,7 +289,7 @@ struct WatchContentView: View {
 
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(value.map { String(format: "%.0f", $0) } ?? "–")
-                    .font(.system(size: 30, weight: .semibold))
+                    .font(.system(size: valueSize, weight: .semibold))
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
@@ -277,13 +298,13 @@ struct WatchContentView: View {
                                      : (stale ? palette.orange : palette.text))
 
                 Text("mm")
-                    .font(.system(size: 9, weight: .medium))
+                    .font(.system(size: unitSize, weight: .medium))
                     .foregroundStyle(palette.secondary)
             }
 
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 9)
+        .padding(.horizontal, tileInset)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(palette.card,
@@ -333,7 +354,7 @@ struct WatchContentView: View {
                     disconnectButton
                 }
 
-                TimelineView(.periodic(from: .now, by: 1)) { context in
+                TimelineView(.periodic(from: .now, by: 2)) { context in
                     Text(statusLine(now: context.date))
                         .font(.system(size: 10, weight: .regular))
                         .foregroundStyle(service.busy ? palette.text : palette.secondary)
@@ -412,14 +433,14 @@ struct WatchContentView: View {
         return Button(action: action) {
             VStack(spacing: 1) {
                 Image(systemName: icon)
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.system(size: actionIconSize, weight: .bold))
                 Text(title)
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: actionTitleSize, weight: .bold))
                 Text(subtitle)
-                    .font(.system(size: 9, weight: .regular))
+                    .font(.system(size: actionSubtitleSize, weight: .regular))
                     .opacity(0.82)
             }
-            .frame(maxWidth: .infinity, minHeight: remoteMode ? 68 : 60)
+            .frame(maxWidth: .infinity, minHeight: actionHeight)
             .foregroundStyle(ink)
             .contentShape(Rectangle())
         }
@@ -442,9 +463,9 @@ struct WatchContentView: View {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 13, weight: .bold))
                 Text("STOPPA")
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: actionTitleSize, weight: .bold))
             }
-            .frame(maxWidth: .infinity, minHeight: remoteMode ? 68 : 60)
+            .frame(maxWidth: .infinity, minHeight: actionHeight)
             .foregroundStyle(.white)
             .contentShape(Rectangle())
         }
@@ -469,10 +490,10 @@ struct WatchContentView: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("Nivåreglering")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: largeUI ? 13 : 12, weight: .semibold))
                     .foregroundStyle(palette.text)
                 Text(on ? "På" : "Av – kör inte")
-                    .font(.system(size: 9.5, weight: .regular))
+                    .font(.system(size: largeUI ? 10.5 : 9.5, weight: .regular))
                     .foregroundStyle(on ? palette.secondary : palette.orange)
             }
 
@@ -486,7 +507,7 @@ struct WatchContentView: View {
                 .disabled(!enabled)
         }
         .padding(.horizontal, 10)
-        .frame(height: remoteMode ? 50 : 46)
+        .frame(height: largeUI ? 56 : (remoteMode ? 50 : 46))
         .background(palette.card,
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
@@ -525,6 +546,9 @@ struct WatchContentView: View {
         }
         if let notice = session.notice, !notice.isEmpty {
             return notice
+        }
+        if !session.heightUpdates {
+            return "Höjduppdatering av – tryck Läs höjder nu"
         }
         if let last = session.lastGoodRead,
            now.timeIntervalSince(last) > 8 {

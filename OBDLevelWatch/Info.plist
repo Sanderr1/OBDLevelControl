@@ -33,8 +33,21 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>CLKComplicationPrincipalClass</key>
+	<string>$(PRODUCT_MODULE_NAME).LevelComplicationDataSource</string>
+	<key>CLKComplicationSupportedFamilies</key>
+	<array>
+		<string>CLKComplicationFamilyGraphicCircular</string>
+		<string>CLKComplicationFamilyGraphicCorner</string>
+		<string>CLKComplicationFamilyGraphicRectangular</string>
+		<string>CLKComplicationFamilyGraphicExtraLarge</string>
+	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Ansluter till OBDeleven-adaptern för att läsa höjder och styra luftfjädringen.</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>com.dot.obdlevel.connect</string>
+	</array>
 	<key>WKApplication</key>
 	<true/>
 	<key>WKCompanionAppBundleIdentifier</key>

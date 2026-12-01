@@ -20,7 +20,6 @@ final class WatchSession: ObservableObject {
     @Published private(set) var notice: String?
     /// Last polling error. It is cleared by the next complete read.
     @Published private(set) var lastError: String?
-    @Published private(set) var isReading = false
 
     // MARK: Settings
 
@@ -53,6 +52,14 @@ final class WatchSession: ObservableObject {
         }
     }
 
+    /// Automatic 2 s height polling. Off keeps the last values on screen but
+    /// stops all `22` traffic; "Läs höjder nu" still works.
+    @Published var heightUpdates: Bool {
+        didSet {
+            UserDefaults.standard.set(heightUpdates, forKey: DefaultsKey.heightUpdates)
+        }
+    }
+
     @Published private(set) var lastAdapterName: String
 
     /// True after "Koppla från" until the user connects again, so auto-connect
@@ -76,11 +83,16 @@ final class WatchSession: ObservableObject {
     private var attemptingDeviceID: UUID?
     private var attemptingDeviceName: String?
     private var lastReadingsID: UUID?
+    /// Scan radio is on for 8 s, then off for 12 s. Keeping the central scanning
+    /// forever is a needless battery/heat load when no adapter is in range.
+    private var scanStartedAt: Date?
+    private var readInFlight = false
 
     private enum DefaultsKey {
         static let autoConnect = "watch.autoConnect"
         static let rememberAdapter = "watch.rememberAdapter"
         static let haptics = "watch.haptics"
+        static let heightUpdates = "watch.heightUpdates"
         static let paused = "watch.paused"
         static let lastAdapterID = "watch.lastAdapterID"
         static let lastAdapterName = "watch.lastAdapterName"
@@ -93,6 +105,7 @@ final class WatchSession: ObservableObject {
         self.autoConnect = defaults.object(forKey: DefaultsKey.autoConnect) as? Bool ?? true
         self.rememberAdapter = defaults.object(forKey: DefaultsKey.rememberAdapter) as? Bool ?? true
         self.hapticsEnabled = defaults.object(forKey: DefaultsKey.haptics) as? Bool ?? true
+        self.heightUpdates = defaults.object(forKey: DefaultsKey.heightUpdates) as? Bool ?? true
         self.lastAdapterName = defaults.string(forKey: DefaultsKey.lastAdapterName) ?? ""
         self.paused = defaults.bool(forKey: DefaultsKey.paused)
     }
@@ -117,6 +130,7 @@ final class WatchSession: ObservableObject {
     func stop() {
         loopTask?.cancel()
         loopTask = nil
+        scanStartedAt = nil
         transport.stopScan()
     }
 
@@ -137,7 +151,9 @@ final class WatchSession: ObservableObject {
             lastScanAt = nil
             lastConnectAt = nil
             lastAttemptedDevice = nil
+            scanStartedAt = nil
             transport.startScan()
+            scanStartedAt = Date()
         }
     }
 
@@ -150,6 +166,7 @@ final class WatchSession: ObservableObject {
         lastConnectAt = nil
         lastECUAttemptAt = nil
         lastAttemptedDevice = nil
+        scanStartedAt = nil
         lastError = nil
         notice = nil
 
@@ -161,6 +178,7 @@ final class WatchSession: ObservableObject {
             }
         } else {
             transport.startScan()
+            scanStartedAt = Date()
         }
     }
 
@@ -169,6 +187,7 @@ final class WatchSession: ObservableObject {
         guard !service.busy else { return }
         paused = true
         manualConnectRequested = false
+        scanStartedAt = nil
         transport.stopScan()
         transport.disconnect()
         lastGoodRead = nil
@@ -251,9 +270,9 @@ final class WatchSession: ObservableObject {
 
         guard transport.ready else {
             if service.ecuOpen { service.handleDisconnect() }
-            lastGoodRead = nil
-            notice = nil
-            lastError = nil
+            if lastGoodRead != nil { lastGoodRead = nil }
+            if notice != nil { notice = nil }
+            if lastError != nil { lastError = nil }
             connectWhenPossible()
             return
         }
@@ -267,7 +286,7 @@ final class WatchSession: ObservableObject {
             return
         }
 
-        guard !service.busy else { return }
+        guard !service.busy, heightUpdates else { return }
         await readOnce()
     }
 
@@ -278,13 +297,21 @@ final class WatchSession: ObservableObject {
 
         if transport.devices.isEmpty {
             let now = Date()
-            if lastScanAt == nil || now.timeIntervalSince(lastScanAt!) > 8 {
+            if let scanStartedAt {
+                if now.timeIntervalSince(scanStartedAt) >= 8 {
+                    transport.stopScan()
+                    self.scanStartedAt = nil
+                    lastScanAt = now
+                }
+            } else if lastScanAt == nil || now.timeIntervalSince(lastScanAt!) >= 12 {
                 lastScanAt = now
+                self.scanStartedAt = now
                 transport.startScan()
             }
             return
         }
 
+        scanStartedAt = nil
         let preferred = preferredDeviceID
         let device = transport.devices.first(where: { $0.id == preferred })
             ?? transport.devices.first {
@@ -336,18 +363,20 @@ final class WatchSession: ObservableObject {
     }
 
     private func readOnce() async {
-        guard transport.ready, service.ecuOpen, !service.busy, !isReading else { return }
-        isReading = true
-        lastError = nil
-        await service.readWheelHeights()
-        isReading = false
-        noteReadings()
+        guard transport.ready, service.ecuOpen, !service.busy, !readInFlight else { return }
+        readInFlight = true
+        let previousID = service.readings.first?.id
+        await service.readWheelHeightsSilently()
+        readInFlight = false
+
+        // A skipped read (because a routine took the ECU) leaves the IDs alone.
+        // Do not promote old numbers to "live" in that case.
+        guard service.readings.first?.id != previousID else { return }
 
         let wheels = Array(service.readings.prefix(4))
         if wheels.count == 4, wheels.allSatisfy({ $0.value != nil }) {
             lastGoodRead = Date()
-        } else {
-            lastError = service.statusLine
+            if lastError != nil { lastError = nil }
         }
     }
 

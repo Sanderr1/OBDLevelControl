@@ -11,6 +11,8 @@ struct WatchSettingsView: View {
     @Binding var appearance: WatchAppearance
     @Binding var remoteMode: Bool
 
+    @AppStorage("watch.largeUI") private var largeUI = true
+
     private var palette: WatchPalette { .make(appearance) }
 
     var body: some View {
@@ -29,6 +31,9 @@ struct WatchSettingsView: View {
 
                     sectionTitle("Utseende")
                     appearanceCard
+
+                    sectionTitle("Visning")
+                    displayCard
 
                     sectionTitle("Normalhöjd")
                     normalCard
@@ -116,6 +121,12 @@ struct WatchSettingsView: View {
                         ? "Ingen sparad ännu"
                         : session.lastAdapterName,
                       isOn: $session.rememberAdapter)
+            divider
+            toggleRow("Uppdatera höjder",
+                      detail: session.heightUpdates
+                        ? "Läser de fyra hjulen var 2 s"
+                        : "Av – läs manuellt nedan",
+                      isOn: $session.heightUpdates)
 
             if service.ecuOpen {
                 divider
@@ -257,6 +268,16 @@ struct WatchSettingsView: View {
         .buttonStyle(.plain)
     }
 
+    // MARK: - Display
+
+    private var displayCard: some View {
+        card {
+            toggleRow("Stora rutor",
+                      detail: "Större siffror, etiketter och knappar",
+                      isOn: $largeUI)
+        }
+    }
+
     // MARK: - Normal height
 
     private var normalCard: some View {
@@ -278,7 +299,7 @@ struct WatchSettingsView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(palette.secondary)
                 Spacer(minLength: 4)
-                Text(AppInfo.build)
+                Text(AppInfo.stamp)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(palette.text)
                     .lineLimit(1)

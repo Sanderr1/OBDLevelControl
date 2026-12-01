@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 enum AppTab: String, CaseIterable, Identifiable {
@@ -22,6 +23,8 @@ struct ContentView: View {
     @EnvironmentObject var transport: OBDelevenTransport
     @EnvironmentObject var service: LevelControlService
     @EnvironmentObject var demo: DemoModel
+    @EnvironmentObject var siri: SiriCoordinator
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var tab: AppTab = .overview
     @State private var showLink = false
@@ -60,6 +63,15 @@ struct ContentView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .overlay(alignment: .top) {
+            if let banner = siri.banner {
+                SiriBanner(text: banner) { siri.dismissBanner() }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: siri.banner)
         .onChange(of: transport.ready) { _, ready in
             guard !demo.enabled else { return }
             if ready {
@@ -67,6 +79,23 @@ struct ContentView: View {
             } else {
                 service.handleDisconnect()
             }
+        }
+        .onAppear {
+            siri.handlePendingIfNeeded()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            siri.handlePendingIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .siriCommandQueued)) { _ in
+            tab = .overview
+            siri.handlePendingIfNeeded()
+        }
+        .alert("Sänk bilen?", isPresented: $siri.showSlamConfirmation) {
+            Button("Avbryt", role: .cancel) { siri.cancelSlam() }
+            Button("Sänk", role: .destructive) { siri.confirmSlam() }
+        } message: {
+            Text("Siri vill sänka bilen. Nivåregleringen slås av och bilen sänks. Kontrollera att inget står under eller nära bilen.")
         }
         .sheet(isPresented: $showLink) {
             LinkSheet()

@@ -5,7 +5,7 @@ struct OverviewView: View {
     @EnvironmentObject var service: LevelControlService
     @EnvironmentObject var demo: DemoModel
 
-    @State private var autoRefresh = true
+    @AppStorage("phone.heightUpdates") private var autoRefresh = true
     @State private var pendingVent: VentTarget?
     @State private var showMore = false
 
@@ -23,8 +23,8 @@ struct OverviewView: View {
             moreSection
         }
         .onReceive(ticker) { _ in
-            guard autoRefresh, !demo.enabled, transport.ready, !service.busy else { return }
-            Task { await service.readHeights() }
+            guard autoRefresh, !demo.enabled, transport.ready, service.ecuOpen else { return }
+            Task { await service.readWheelHeightsSilently() }
         }
         .confirmationDialog(pendingVent.map { "\($0.title)?" } ?? "Lufta?",
                             isPresented: Binding(get: { pendingVent != nil },
@@ -167,7 +167,7 @@ struct OverviewView: View {
 
             HStack(spacing: 8) {
                 ActionButton(title: "Läs nu", enabled: canRead) {
-                    Task { await service.readHeights() }
+                    Task { await service.readWheelHeights() }
                 }
                 ActionButton(title: autoRefresh ? "Auto 2 s · på" : "Auto 2 s · av",
                              running: autoRefresh,
@@ -219,6 +219,9 @@ struct OverviewView: View {
 
     private var heightsCaption: String {
         if demo.enabled { return demo.showValues ? "Simulerade värden" : "Värden dolda" }
+        if !autoRefresh {
+            return service.readings.contains { $0.value != nil } ? "Manuell" : "Ej avlästa"
+        }
         return service.readings.contains { $0.value != nil } ? "Live" : "Ej avlästa"
     }
 

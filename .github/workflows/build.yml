@@ -30,7 +30,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build | tee xcodebuild.log
 
-      - name: Verify embedded watch app
+      - name: Verify embedded watch app and B29 assets
         run: |
           set -euo pipefail
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
@@ -38,14 +38,30 @@ jobs:
           echo "app: $APP"
           echo "watch: $WATCH"
           test -d "$WATCH"
+
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$WATCH/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :WKApplication' "$WATCH/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$WATCH/Info.plist"
-          WIDGET="$WATCH/PlugIns/OBDLevelWatchWidgets.appex"
-          echo "widget: $WIDGET"
-          test -d "$WIDGET"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$WIDGET/Info.plist"
-          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$WIDGET/Info.plist"
+
+          APP_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
+          WATCH_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$WATCH/Info.plist")
+          test "$APP_VERSION" = "29"
+          test "$WATCH_VERSION" = "29"
+
+          # B29 ships no nested WidgetKit extension: WatchBridge rewrites
+          # CFBundleIdentifier but not WKAppBundleIdentifier.
+          test ! -d "$WATCH/PlugIns"
+
+          PRINCIPAL=$(/usr/libexec/PlistBuddy -c 'Print :CLKComplicationPrincipalClass' "$WATCH/Info.plist")
+          test "$PRINCIPAL" = "OBDLevelWatch.LevelComplicationDataSource"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CLKComplicationSupportedFamilies:0' "$WATCH/Info.plist")" = "CLKComplicationFamilyGraphicCircular"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CLKComplicationSupportedFamilies:3' "$WATCH/Info.plist")" = "CLKComplicationFamilyGraphicExtraLarge"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSUserActivityTypes:0' "$WATCH/Info.plist")" = "com.dot.obdlevel.connect"
+
+          # Prove the new code is in the binaries, not only in the source tree.
+          strings "$APP/OBDLevel" | grep -q "siri.pendingCommand"
+          strings "$WATCH/OBDLevelWatch" | grep -q "LevelComplicationDataSource"
+          test -d "$APP/Metadata.appintents"
 
       - name: Package .ipa (unsigned, for WatchBridge / Sideloadly)
         run: |

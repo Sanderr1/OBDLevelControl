@@ -168,7 +168,7 @@ struct DiagnosticsView: View {
                              value: service.identityLine.isEmpty ? "—" : service.identityLine,
                              valueColor: service.ecuOpen ? Palette.green : Palette.muted)
                     HairLine()
-                    ValueRow(title: "App", value: AppInfo.build)
+                    ValueRow(title: "App", value: AppInfo.stamp)
                 }
             } label: {
                 disclosureLabel("Detaljer")
@@ -377,7 +377,7 @@ struct DiagnosticsView: View {
     private var exportText: String {
         let now = Date().formatted(date: .numeric, time: .standard)
         var header: [String] = []
-        header.append("OBDLevel \(AppInfo.build)" + (demo.enabled ? " · DEMO" : ""))
+        header.append("OBDLevel \(AppInfo.stamp)" + (demo.enabled ? " · DEMO" : ""))
         header.append("tid: \(now)")
         header.append("adapter: \(adapterText)")
         header.append("länk: " + (transport.ready

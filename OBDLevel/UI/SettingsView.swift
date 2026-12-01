@@ -14,10 +14,12 @@ struct SettingsView: View {
     @State private var confirmReset = false
     @State private var testRole: ActionRole = .raiseFront
     @State private var testActionID: UUID?
+    @AppStorage("phone.heightUpdates") private var heightUpdates = true
 
     var body: some View {
         VStack(spacing: 18) {
             vehicleSection
+            displaySection
             connectionSection
             autoSection
             mappingSection
@@ -78,6 +80,19 @@ struct SettingsView: View {
         )
     }
 
+    // MARK: Display
+
+    private var displaySection: some View {
+        VStack(spacing: 10) {
+            SectionHeading(title: "Visning", trailing: nil)
+            Card {
+                SwitchRow(title: "Uppdatera höjder automatiskt",
+                          detail: "Läser de fyra hjulhöjderna var 2 s i bakgrunden utan att låsa appen. Av: använd Läs nu.",
+                          isOn: $heightUpdates)
+            }
+        }
+    }
+
     // MARK: Connection
 
     private var connectionSection: some View {
@@ -95,7 +110,7 @@ struct SettingsView: View {
                         .font(.system(size: 10))
                         .foregroundStyle(Palette.muted)
                     Spacer(minLength: 8)
-                    Text(AppInfo.build)
+                    Text(AppInfo.stamp)
                         .font(.system(size: 10))
                         .foregroundStyle(Palette.muted)
                 }

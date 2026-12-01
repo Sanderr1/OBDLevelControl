@@ -368,6 +368,12 @@ final class LevelControlService: ObservableObject {
     private let storeKey = "level.profile.v1"
     private let autoKey = "level.auto.v1"
     private var stopRequested = false
+    /// The 2 s poll uses its own gate instead of `busy`. A silent read must
+    /// never overlap a routine, but it also must not disable the buttons or
+    /// rewrite `statusLine` on every cycle.
+    private var silentReadActive = false
+    private var actionWaiting = false
+    private var silentReadWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(transport: OBDelevenTransport) {
         self.transport = transport
@@ -1258,6 +1264,27 @@ final class LevelControlService: ObservableObject {
         await read(wheelChannels, label: "läser höjder")
     }
 
+    /// Automatic-refresh variant: publishes `readings` once per cycle but leaves
+    /// `busy` and `statusLine` alone. The UI therefore stays interactive and the
+    /// header does not flash "ARBETAR" every two seconds.
+    @discardableResult
+    func readWheelHeightsSilently() async -> Bool {
+        guard ecuOpen, !busy, !actionWaiting, !silentReadActive else { return false }
+        silentReadActive = true
+        defer {
+            silentReadActive = false
+            resumeSilentWaiters()
+        }
+        let result = await fetch(wheelChannels)
+        return result.failures.isEmpty
+    }
+
+    private func resumeSilentWaiters() {
+        let waiters = silentReadWaiters
+        silentReadWaiters.removeAll()
+        waiters.forEach { $0.resume() }
+    }
+
     /// Reads only what the air-suspension screen shows. Hidden extras are left
     /// alone until the user turns them on again.
     func readVisibleChannels() async {
@@ -1960,6 +1987,20 @@ final class LevelControlService: ObservableObject {
 
     @discardableResult
     private func run(_ label: String, _ body: @escaping () async throws -> Void) async -> Bool {
+        guard !busy, !actionWaiting else {
+            statusLine = "upptagen: \(label)"
+            return false
+        }
+        // A routine may be requested while the silent height poll is between
+        // two DIDs. Wait for that poll to finish before taking the ECU, so the
+        // `10 03`/`31 01` sequence can never be interleaved with a `22` read.
+        actionWaiting = true
+        if silentReadActive {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                silentReadWaiters.append(continuation)
+            }
+        }
+        actionWaiting = false
         guard !busy else {
             statusLine = "upptagen: \(label)"
             return false
