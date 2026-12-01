@@ -88,6 +88,17 @@ final class WatchSession: ObservableObject {
         service.requestStop()
     }
 
+    /// Explicit level-control switch. The ECU has no readable flag, so this
+    /// follows the service's own belief and rolls back if the routine fails.
+    func setLevelControl(_ on: Bool) async {
+        guard service.ecuOpen, !service.busy else { return }
+        notice = nil
+        lastError = nil
+        await service.setLevelControl(on)
+        notice = service.statusLine
+        noteReadings()
+    }
+
     /// Saves the current four heights as the target Normal aims for. Needed on
     /// a fresh watch install, or after suspension work, before the first HÖJ.
     func saveNormalHeight() async {

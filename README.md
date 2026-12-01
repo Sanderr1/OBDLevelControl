@@ -54,7 +54,7 @@ with jadx. Nothing here is guessed.
 | One-tap **Normal** | implemented — `03C8` level on, watch live heights, `03CE`/`03CF` axle charge if a corner is still low |
 | Normal-height target | captured at Slam start; can be saved/updated from the overview |
 | Live wheel heights | `2B8E`–`2B91`, 1 byte × 2.1 mm, refreshed every 2 s |
-| Apple Watch app (B24) | standalone watchOS app in the same IPA: four heights, freshness, SÄNK/HÖJ |
+| Apple Watch app (B25) | standalone watchOS app in the same IPA: glass UI, heights page, swipe to Slam/Normal + level toggle |
 | Fault codes (module 34) | read-only `19 02 FF` in Diagnostik |
 | Identify a routine by measuring (`Mät & mappa`) | works — runs 8 s, measures the corners, assigns the role |
 | Security access (`27 01`/`27 02`) | implemented, key algorithm must be supplied |
@@ -780,7 +780,7 @@ Every read pass also writes one line with all channels:
 **Kopiera allt** / **Dela** in Diagnostik exports the full retained log (2500 lines) with a header:
 
 ```
-OBDLevel B24 · watch
+OBDLevel B25 · watch
 tid: 2026-11-26 18:30:06
 adapter: OBDeleven · gen 3
 länk: FFE1 writeNoResp+notify · ramad · med kvittens
@@ -954,19 +954,27 @@ either talks to the adapter or, in demo mode, to a local simulation.
 - DID scanner (`F180`, count 32) and routine scanner (`31 03`, start/count).
 - Demo mode and reset.
 
-### Watch app (B24)
+### Watch app (B25)
 
 The watch app is standalone: it talks directly to the OBDeleven adapter and does not need the phone
 app running. It is embedded in the same IPA and installed by WatchBridge.
 
-- Header: `LIVE` (green, ≤8 s), `FÖRÅLDRAT` (orange, older than 8 s), `VÄNTAR` (no complete read
-  yet), `ANSLUTER`, `ARBETAR` or `OFFLINE`, plus the age of the last complete read. Stale values are
-  orange with a warning triangle — they are never shown as live.
-- Four heights only (`2B8E`–`2B91`). The watch does not read battery, pressure or hidden extras.
+- Dark glass UI: translucent material cards, tinted highlights, rounded typography and a subtle
+  blue/purple ambient background. This mimics the iOS Liquid Glass look on watchOS 10/11; the real
+  `glassEffect` API needs watchOS 26 and is not used.
+- **Page 1 — Höjder:** four live heights only (`2B8E`–`2B91`). The watch does not read battery,
+  pressure or hidden extras. Swipe left for controls, swipe right to return.
+- **Page 2 — Kontroll:** `SÄNK` (Slam) and `HÖJ` (Normal), plus a `Nivåreglering` toggle. The toggle
+  sends `03D4`/`03C8` directly and reflects the app's own belief; the ECU has no readable flag.
+  While a move runs, `SÄNK`/`HÖJ` are replaced by `STOPPA`.
+- Header (both pages): `LIVE` (green, ≤8 s), `FÖRÅLDRAT` (orange, older than 8 s), `VÄNTAR` (no
+  complete read yet), `ANSLUTER`, `ARBETAR` or `OFFLINE`, plus the age of the last complete read.
+  Stale values are orange with a warning triangle — they are never shown as live. The header also
+  turns its `⋯` into a red stop button while a routine runs.
 - Polls every 2 s while the app is active. When the wrist drops/app dims, polling stops and the age
   keeps growing, so a glance after a while still shows that the numbers are old.
-- `SÄNK` and `HÖJ` ask for confirmation, then run the same Slam/Normal sequences as the phone.
-  `STOPPA` aborts a running sequence. Both are disabled until module 34 is verified.
+- `SÄNK` and `HÖJ` ask for confirmation, then run the same Slam/Normal sequences as the phone. Both
+  are disabled until module 34 is verified.
 - `⋯` opens a sheet with `Läs nu` (immediate read/reconnect) and `Spara normalhöjd` (capture the
   current four heights as the Normal target).
 - On a fresh install there is no saved target; use `⋯ → Spara normalhöjd` before the first `HÖJ`.
@@ -1255,10 +1263,11 @@ This is a diagnostic tool, not a toy. A wrong RID can command a valve or a compr
   session manager on top.
 - **No background operation.** iOS suspends BLE when the app leaves the foreground unless you add
   the bluetooth-central background mode, which this doesn't declare.
-- **B24 has not been tested on the car yet.** B21 proved that routines start (`71 01` for `03CB`,
+- **B25 has not been tested on the car yet.** B21 proved that routines start (`71 01` for `03CB`,
   `03CC`, `03D4`, `03C8`, `03DD`) once `10 03` is sent immediately before `31 01`; B22 was built but
   never installed. B23 adds the saved normal-height target, a 45 s height watch and the
-  `03CE`/`03CF` axle charges; B24 adds the standalone watch app. None of it has run on the car yet.
+  `03CE`/`03CF` axle charges; B24/B25 add the standalone watch app and its two-page glass UI. None
+  of it has run on the car yet.
   Treat the first Slam → Normal as a test and copy the log whatever happens. Do not drive until
   Normal reports `normalhöjd nådd` (or run Normal again / save a correct target if it says
   `INTE klar`).
