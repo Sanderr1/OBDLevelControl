@@ -313,7 +313,7 @@ final class WatchSession: ObservableObject {
         lastAdapterName = name
     }
 
-    private func playHaptic(_ type: WKInterfaceDevice.WKHapticType) {
+    private func playHaptic(_ type: WKHapticType) {
         guard hapticsEnabled else { return }
         WKInterfaceDevice.current().play(type)
     }
