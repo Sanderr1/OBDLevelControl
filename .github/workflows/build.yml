@@ -57,36 +57,88 @@ jobs:
 
       - name: Verify embedded watch app and B29 assets
         run: |
-          set -euo pipefail
+          set -uo pipefail
           APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
           WATCH="$APP/Watch/OBDLevelWatch.app"
           echo "app: $APP"
           echo "watch: $WATCH"
-          test -d "$WATCH"
+          FAIL=0
 
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$WATCH/Info.plist"
-          /usr/libexec/PlistBuddy -c 'Print :WKApplication' "$WATCH/Info.plist"
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$WATCH/Info.plist"
+          check_value() {
+            local name="$1" got="$2" want="$3"
+            if [ "$got" = "$want" ]; then
+              echo "OK $name = $got"
+            else
+              echo "::error::$name: expected '$want', got '$got'"
+              FAIL=1
+            fi
+          }
+
+          if [ -d "$WATCH" ]; then
+            echo "OK watch app exists"
+          else
+            echo "::error::missing watch app: $WATCH"
+            FAIL=1
+          fi
+
+          check_value "watch CFBundleIdentifier" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$WATCH/Info.plist" 2>&1)" "com.dot.obdlevel.watchkitapp"
+          check_value "watch WKApplication" "$(/usr/libexec/PlistBuddy -c 'Print :WKApplication' "$WATCH/Info.plist" 2>&1)" "true"
+          check_value "watch CFBundleIconName" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$WATCH/Info.plist" 2>&1)" "AppIcon"
 
           APP_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
           WATCH_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$WATCH/Info.plist")
-          test "$APP_VERSION" = "29"
-          test "$WATCH_VERSION" = "29"
+          check_value "app CFBundleVersion" "$APP_VERSION" "29"
+          check_value "watch CFBundleVersion" "$WATCH_VERSION" "29"
 
           # B29 ships no nested WidgetKit extension: WatchBridge rewrites
           # CFBundleIdentifier but not WKAppBundleIdentifier.
-          test ! -d "$WATCH/PlugIns"
+          if [ -d "$WATCH/PlugIns" ]; then
+            echo "::error::watch app contains PlugIns (B29 must not embed a WidgetKit extension)"
+            find "$WATCH/PlugIns" -maxdepth 2 -print
+            FAIL=1
+          else
+            echo "OK no watch PlugIns"
+          fi
 
-          PRINCIPAL=$(/usr/libexec/PlistBuddy -c 'Print :CLKComplicationPrincipalClass' "$WATCH/Info.plist")
-          test "$PRINCIPAL" = "OBDLevelWatch.LevelComplicationDataSource"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CLKComplicationSupportedFamilies:0' "$WATCH/Info.plist")" = "CLKComplicationFamilyGraphicCircular"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CLKComplicationSupportedFamilies:3' "$WATCH/Info.plist")" = "CLKComplicationFamilyGraphicExtraLarge"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :NSUserActivityTypes:0' "$WATCH/Info.plist")" = "com.dot.obdlevel.connect"
+          check_value "CLKComplicationPrincipalClass" "$(/usr/libexec/PlistBuddy -c 'Print :CLKComplicationPrincipalClass' "$WATCH/Info.plist" 2>&1)" "OBDLevelWatch.LevelComplicationDataSource"
+          for i in 0 1 2 3; do
+            echo "family $i: $(/usr/libexec/PlistBuddy -c "Print :CLKComplicationSupportedFamilies:$i" "$WATCH/Info.plist" 2>&1)"
+          done
+          check_value "family 0" "$(/usr/libexec/PlistBuddy -c 'Print :CLKComplicationSupportedFamilies:0' "$WATCH/Info.plist" 2>&1)" "CLKComplicationFamilyGraphicCircular"
+          check_value "family 3" "$(/usr/libexec/PlistBuddy -c 'Print :CLKComplicationSupportedFamilies:3' "$WATCH/Info.plist" 2>&1)" "CLKComplicationFamilyGraphicExtraLarge"
+          check_value "NSUserActivityTypes 0" "$(/usr/libexec/PlistBuddy -c 'Print :NSUserActivityTypes:0' "$WATCH/Info.plist" 2>&1)" "com.dot.obdlevel.connect"
 
           # Prove the new code is in the binaries, not only in the source tree.
-          strings "$APP/OBDLevel" | grep -q "siri.pendingCommand"
-          strings "$WATCH/OBDLevelWatch" | grep -q "LevelComplicationDataSource"
-          test -d "$APP/Metadata.appintents"
+          for needle in "siri.pendingCommand" "SlamCarIntent" "LevelControlOnIntent"; do
+            if strings "$APP/OBDLevel" | grep -q "$needle"; then
+              echo "OK phone binary contains $needle"
+            else
+              echo "::error::phone binary is missing $needle"
+              FAIL=1
+            fi
+          done
+          for needle in "LevelComplicationDataSource" "com.dot.obdlevel.connect"; do
+            if strings "$WATCH/OBDLevelWatch" | grep -q "$needle"; then
+              echo "OK watch binary contains $needle"
+            else
+              echo "::error::watch binary is missing $needle"
+              FAIL=1
+            fi
+          done
+
+          if [ -d "$APP/Metadata.appintents" ]; then
+            echo "OK Metadata.appintents"
+            ls -la "$APP/Metadata.appintents"
+          else
+            echo "::error::missing $APP/Metadata.appintents"
+            FAIL=1
+          fi
+
+          if [ "$FAIL" -ne 0 ]; then
+            echo "::error::B29 verification failed"
+            exit 1
+          fi
+          echo "B29 verification passed"
 
       - name: Package .ipa (unsigned, for WatchBridge / Sideloadly)
         run: |
