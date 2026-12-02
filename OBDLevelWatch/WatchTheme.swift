@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// The watch keeps its own appearance toggle, but every value is resolved from
-/// the shared Graphite palette so the phone and watch stay visually identical.
+/// The watch keeps its own appearance toggle, but every value comes from the
+/// shared Graphite palette. watchOS has no dynamic UIColor initializer, so the
+/// light/dark pair is resolved here from Graphite's raw values.
 enum WatchAppearance: String, CaseIterable, Identifiable {
     case dark
     case light
@@ -13,18 +14,26 @@ enum WatchAppearance: String, CaseIterable, Identifiable {
 struct WatchPalette {
     let isDark: Bool
 
-    var background: Color { Graphite.background }
-    var card: Color { Graphite.card }
-    var cardPressed: Color { Graphite.button }
-    var separator: Color { Graphite.border }
-    var text: Color { Graphite.textPrimary }
-    var secondary: Color { Graphite.textSecondary }
-    var tertiary: Color { Graphite.textSecondary.opacity(0.62) }
-    var blue: Color { Graphite.accent }
-    var green: Color { Graphite.connected }
-    var orange: Color { Graphite.warning }
-    var red: Color { Graphite.warning }
-    var yellow: Color { Graphite.warning }
+    private func color(_ dark: UInt32, _ light: UInt32) -> Color {
+        Color(graphiteHex: isDark ? dark : light)
+    }
+
+    var background: Color { color(Graphite.backgroundDark, Graphite.backgroundLight) }
+    var card: Color { color(Graphite.cardDark, Graphite.cardLight) }
+    var cardPressed: Color { color(Graphite.buttonDark, Graphite.buttonLight) }
+    var button: Color { color(Graphite.buttonDark, Graphite.buttonLight) }
+    var destructiveBackground: Color {
+        color(Graphite.destructiveBackgroundDark, Graphite.destructiveBackgroundLight)
+    }
+    var separator: Color { color(Graphite.borderDark, Graphite.borderLight) }
+    var text: Color { color(Graphite.textPrimaryDark, Graphite.textPrimaryLight) }
+    var secondary: Color { color(Graphite.textSecondaryDark, Graphite.textSecondaryLight) }
+    var tertiary: Color { secondary.opacity(0.62) }
+    var blue: Color { color(Graphite.accentDark, Graphite.accentLight) }
+    var green: Color { color(Graphite.connectedDark, Graphite.connectedLight) }
+    var orange: Color { color(Graphite.warningDark, Graphite.warningLight) }
+    var red: Color { orange }
+    var yellow: Color { orange }
 
     static func make(_ appearance: WatchAppearance) -> WatchPalette {
         WatchPalette(isDark: appearance == .dark)

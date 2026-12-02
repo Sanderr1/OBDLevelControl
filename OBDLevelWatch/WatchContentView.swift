@@ -515,7 +515,7 @@ struct WatchContentView: View {
                               enabled: Bool,
                               action: @escaping () -> Void) -> some View {
         let fill = enabled
-            ? (destructive ? Graphite.destructiveBackground : Graphite.button)
+            ? (destructive ? palette.destructiveBackground : palette.button)
             : palette.card
         let ink = enabled
             ? (destructive ? palette.orange : palette.text)
@@ -562,7 +562,7 @@ struct WatchContentView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(Graphite.destructiveBackground,
+        .background(palette.destructiveBackground,
                     in: RoundedRectangle(cornerRadius: Graphite.controlRadius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: Graphite.controlRadius, style: .continuous)

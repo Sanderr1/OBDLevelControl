@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-#if canImport(UIKit)
+#if !os(watchOS) && canImport(UIKit)
 import UIKit
 #endif
 
@@ -9,20 +9,61 @@ import UIKit
 /// Every colour, radius and spacing value used by the redesigned screens lives
 /// here so the two apps cannot drift apart.
 enum Graphite {
-    // MARK: - Palette (dark values are the Graphite specification)
+    // MARK: - Palette
+    //
+    // The dark values are the Graphite specification. The light variants keep
+    // the existing light appearance usable. They are exposed as raw values too,
+    // because watchOS has no `UIColor(dynamicProvider:)`; the watch resolves
+    // its explicit light/dark palette from these pairs in `WatchPalette`.
 
-    static let background = adaptive(dark: 0x090A0C, light: 0xF3F4F6)
-    static let card = adaptive(dark: 0x151619, light: 0xFFFFFF)
-    static let border = adaptive(dark: 0x282A30, light: 0xD9DCE2)
-    static let textPrimary = adaptive(dark: 0xF7F7FA, light: 0x101114)
-    static let textSecondary = adaptive(dark: 0x92959F, light: 0x5B5F68)
-    static let accent = adaptive(dark: 0xB7C6D9, light: 0x3F5C7A)
-    static let button = adaptive(dark: 0x202226, light: 0xE8EAEE)
-    static let connected = adaptive(dark: 0x7CCAA3, light: 0x2F7D57)
-    static let warning = adaptive(dark: 0xF0A5A5, light: 0xB23A3A)
-    static let destructiveBackground = adaptive(dark: 0x272225, light: 0xF8E9EC)
-    static let surfaceAlt = adaptive(dark: 0x101114, light: 0xEFF1F4)
-    static let mutedFill = adaptive(dark: 0x1A1C20, light: 0xF5F6F8)
+    static let backgroundDark: UInt32 = 0x090A0C
+    static let backgroundLight: UInt32 = 0xF3F4F6
+    static let background = adaptive(dark: backgroundDark, light: backgroundLight)
+
+    static let cardDark: UInt32 = 0x151619
+    static let cardLight: UInt32 = 0xFFFFFF
+    static let card = adaptive(dark: cardDark, light: cardLight)
+
+    static let borderDark: UInt32 = 0x282A30
+    static let borderLight: UInt32 = 0xD9DCE2
+    static let border = adaptive(dark: borderDark, light: borderLight)
+
+    static let textPrimaryDark: UInt32 = 0xF7F7FA
+    static let textPrimaryLight: UInt32 = 0x101114
+    static let textPrimary = adaptive(dark: textPrimaryDark, light: textPrimaryLight)
+
+    static let textSecondaryDark: UInt32 = 0x92959F
+    static let textSecondaryLight: UInt32 = 0x5B5F68
+    static let textSecondary = adaptive(dark: textSecondaryDark, light: textSecondaryLight)
+
+    static let accentDark: UInt32 = 0xB7C6D9
+    static let accentLight: UInt32 = 0x3F5C7A
+    static let accent = adaptive(dark: accentDark, light: accentLight)
+
+    static let buttonDark: UInt32 = 0x202226
+    static let buttonLight: UInt32 = 0xE8EAEE
+    static let button = adaptive(dark: buttonDark, light: buttonLight)
+
+    static let connectedDark: UInt32 = 0x7CCAA3
+    static let connectedLight: UInt32 = 0x2F7D57
+    static let connected = adaptive(dark: connectedDark, light: connectedLight)
+
+    static let warningDark: UInt32 = 0xF0A5A5
+    static let warningLight: UInt32 = 0xB23A3A
+    static let warning = adaptive(dark: warningDark, light: warningLight)
+
+    static let destructiveBackgroundDark: UInt32 = 0x272225
+    static let destructiveBackgroundLight: UInt32 = 0xF8E9EC
+    static let destructiveBackground = adaptive(dark: destructiveBackgroundDark,
+                                                light: destructiveBackgroundLight)
+
+    static let surfaceAltDark: UInt32 = 0x101114
+    static let surfaceAltLight: UInt32 = 0xEFF1F4
+    static let surfaceAlt = adaptive(dark: surfaceAltDark, light: surfaceAltLight)
+
+    static let mutedFillDark: UInt32 = 0x1A1C20
+    static let mutedFillLight: UInt32 = 0xF5F6F8
+    static let mutedFill = adaptive(dark: mutedFillDark, light: mutedFillLight)
 
     // MARK: - Metrics
 
@@ -37,7 +78,11 @@ enum Graphite {
     // MARK: - Helpers
 
     static func adaptive(dark: UInt32, light: UInt32) -> Color {
-        #if canImport(UIKit)
+        #if os(watchOS)
+        // watchOS has no dynamic UIColor initializer. The watch resolves its
+        // light/dark palette explicitly in WatchPalette.
+        return Color(graphiteHex: dark)
+        #elseif canImport(UIKit)
         return Color(uiColor: UIColor { traits in
             uiColor(traits.userInterfaceStyle == .light ? light : dark)
         })
@@ -46,7 +91,7 @@ enum Graphite {
         #endif
     }
 
-    #if canImport(UIKit)
+    #if !os(watchOS) && canImport(UIKit)
     private static func uiColor(_ hex: UInt32) -> UIColor {
         UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255.0,
                 green: CGFloat((hex >> 8) & 0xFF) / 255.0,
