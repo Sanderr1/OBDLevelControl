@@ -138,79 +138,71 @@ struct AppHeader: View {
     @Binding var showLink: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 7) {
-                        Image("Mark")
-                            .resizable()
-                            .interpolation(.high)
-                            .frame(width: 22, height: 22)
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-
-                        Text("OBD Height Controller")
-                            .font(.system(size: 12, weight: .bold))
-                            .tracking(0.6)
-                            .foregroundStyle(Palette.blue)
-                    }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("OBD HEIGHT CONTROLLER")
+                        .font(.system(size: 9, weight: .semibold))
+                        .tracking(1.5)
+                        .foregroundStyle(Graphite.accent)
 
                     Text(service.profile.name.isEmpty ? "Min bil" : service.profile.name)
-                        .font(.system(size: 32, weight: .bold))
-                        .tracking(-1)
-                        .foregroundStyle(Palette.ink)
+                        .font(.system(size: 28, weight: .bold))
+                        .tracking(-0.6)
+                        .foregroundStyle(Graphite.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
 
                     Text(service.profile.vehicle ?? "Luftfjädring · UDS")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Palette.muted)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Graphite.textSecondary)
                 }
 
                 Spacer(minLength: 8)
 
                 TimelineView(.periodic(from: .now, by: 2)) { context in
-                    Text(badgeText(now: context.date))
-                        .font(.system(size: 10, weight: .heavy))
-                        .tracking(0.9)
-                        .foregroundStyle(badgeColor(now: context.date))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(badgeColor(now: context.date).opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(badgeColor(now: context.date).opacity(0.45), lineWidth: 1)
-                        )
+                    HStack(spacing: 6) {
+                        GraphiteStatusDot(color: badgeColor(now: context.date), size: 6)
+                        Text(badgeText(now: context.date))
+                            .font(.system(size: 9, weight: .semibold))
+                            .tracking(0.7)
+                            .foregroundStyle(badgeColor(now: context.date))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(Graphite.surfaceAlt)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(Graphite.border, lineWidth: 1))
                 }
             }
 
             Button {
                 showLink = true
             } label: {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(dotColor)
-                        .frame(width: 6, height: 6)
+                HStack(spacing: 8) {
+                    GraphiteStatusDot(color: dotColor, size: 6)
                     Text(stateText)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Palette.ink)
+                        .foregroundStyle(Graphite.textPrimary)
                     Spacer(minLength: 8)
                     Text(rightText)
                         .font(.system(size: 11))
-                        .foregroundStyle(Palette.muted)
+                        .foregroundStyle(Graphite.textSecondary)
                         .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Graphite.textSecondary)
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .padding(.vertical, 11)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.clear)
+                .background(Graphite.card)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(Palette.line, lineWidth: 1)
+                        .strokeBorder(Graphite.border, lineWidth: 1)
                 )
             }
             .buttonStyle(.plain)
-            .padding(.top, 16)
         }
     }
 
@@ -262,29 +254,34 @@ struct TabSwitcher: View {
     @Binding var selection: AppTab
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(AppTab.allCases) { tab in
                 Button {
                     selection = tab
                 } label: {
                     Text(tab.title)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .foregroundStyle(selection == tab ? Palette.ink : Palette.muted)
-                        .background(selection == tab ? Palette.tabActive : Color.clear)
+                        .minimumScaleFactor(0.68)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .foregroundStyle(selection == tab ? Graphite.textPrimary : Graphite.textSecondary)
+                        .background(selection == tab ? Graphite.button : Color.clear)
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(selection == tab ? Graphite.border : Color.clear,
+                                              lineWidth: 1)
+                        )
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(4)
-        .background(Palette.surfaceAlt)
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .background(Graphite.surfaceAlt)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .stroke(Palette.line, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Graphite.border, lineWidth: 1)
         )
     }
 }

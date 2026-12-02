@@ -244,7 +244,7 @@ struct SettingsView: View {
                                 }
                                 .labelsHidden()
                                 .pickerStyle(.menu)
-                                .tint(Palette.ink)
+                                .tint(Palette.accent)
                             }
                         }
                     }
@@ -278,7 +278,7 @@ struct SettingsView: View {
                                 }
                                 .labelsHidden()
                                 .pickerStyle(.menu)
-                                .tint(Palette.ink)
+                                .tint(Palette.accent)
                             }
                         }
                     }
@@ -417,7 +417,7 @@ struct SettingsView: View {
                                     }
                                     .labelsHidden()
                                     .pickerStyle(.menu)
-                                    .tint(Palette.ink)
+                                    .tint(Palette.accent)
                                     .font(.system(size: 13))
                                 }
                             }
@@ -549,7 +549,7 @@ struct SettingsView: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.menu)
-                            .tint(Palette.ink)
+                            .tint(Palette.accent)
                         }
                     }
                     FieldBox {
@@ -566,7 +566,7 @@ struct SettingsView: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.menu)
-                            .tint(Palette.ink)
+                            .tint(Palette.accent)
                         }
                     }
                 }

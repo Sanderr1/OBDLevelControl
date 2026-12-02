@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// iOS-style appearance for the watch. It deliberately uses the same design
-/// language as the phone app (SF Pro, flat surfaces, system colours) instead of
-/// the earlier glass/neon look.
+/// The watch keeps its own appearance toggle, but every value is resolved from
+/// the shared Graphite palette so the phone and watch stay visually identical.
 enum WatchAppearance: String, CaseIterable, Identifiable {
     case dark
     case light
@@ -13,54 +12,23 @@ enum WatchAppearance: String, CaseIterable, Identifiable {
 
 struct WatchPalette {
     let isDark: Bool
-    let background: Color
-    let card: Color
-    let cardPressed: Color
-    let separator: Color
-    let text: Color
-    let secondary: Color
-    let tertiary: Color
-    let blue: Color
-    let green: Color
-    let orange: Color
-    let red: Color
-    let yellow: Color
+
+    var background: Color { Graphite.background }
+    var card: Color { Graphite.card }
+    var cardPressed: Color { Graphite.button }
+    var separator: Color { Graphite.border }
+    var text: Color { Graphite.textPrimary }
+    var secondary: Color { Graphite.textSecondary }
+    var tertiary: Color { Graphite.textSecondary.opacity(0.62) }
+    var blue: Color { Graphite.accent }
+    var green: Color { Graphite.connected }
+    var orange: Color { Graphite.warning }
+    var red: Color { Graphite.warning }
+    var yellow: Color { Graphite.warning }
 
     static func make(_ appearance: WatchAppearance) -> WatchPalette {
-        appearance == .light ? .light : .dark
+        WatchPalette(isDark: appearance == .dark)
     }
-
-    static let dark = WatchPalette(
-        isDark: true,
-        background: Color(watchHex: 0x000000),
-        card: Color(watchHex: 0x1C1C1E),
-        cardPressed: Color(watchHex: 0x2C2C2E),
-        separator: Color(watchHex: 0x38383A),
-        text: Color(watchHex: 0xFFFFFF),
-        secondary: Color(watchHex: 0x8E8E93),
-        tertiary: Color(watchHex: 0x636366),
-        blue: Color(watchHex: 0x0A84FF),
-        green: Color(watchHex: 0x30D158),
-        orange: Color(watchHex: 0xFF9F0A),
-        red: Color(watchHex: 0xFF453A),
-        yellow: Color(watchHex: 0xFFD60A)
-    )
-
-    static let light = WatchPalette(
-        isDark: false,
-        background: Color(watchHex: 0xF2F2F7),
-        card: Color(watchHex: 0xFFFFFF),
-        cardPressed: Color(watchHex: 0xE5E5EA),
-        separator: Color(watchHex: 0xC6C6C8),
-        text: Color(watchHex: 0x000000),
-        secondary: Color(watchHex: 0x6C6C70),
-        tertiary: Color(watchHex: 0x8E8E93),
-        blue: Color(watchHex: 0x007AFF),
-        green: Color(watchHex: 0x248A3D),
-        orange: Color(watchHex: 0xB25000),
-        red: Color(watchHex: 0xD70015),
-        yellow: Color(watchHex: 0x9A6A00)
-    )
 }
 
 extension Color {

@@ -73,7 +73,7 @@ struct SystemView: View {
         guard let value = batteryValue else { return Palette.muted }
         if value >= 12.4 { return Palette.green }
         if value >= 11.8 { return Palette.amber }
-        return Color(rgb: 0xFF8A8A)
+        return Palette.warning
     }
 
     private var batteryState: String {

@@ -199,9 +199,9 @@ struct SiriBanner: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "waveform.circle.fill")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(Palette.blue)
+            Image(systemName: "waveform")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(Palette.accent)
 
             Text(text)
                 .font(.system(size: 12, weight: .medium))
@@ -221,11 +221,10 @@ struct SiriBanner: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(Palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Graphite.cardRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Palette.line, lineWidth: 1)
+            RoundedRectangle(cornerRadius: Graphite.cardRadius, style: .continuous)
+                .strokeBorder(Palette.line, lineWidth: 1)
         )
-        .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
     }
 }

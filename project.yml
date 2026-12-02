@@ -18,7 +18,7 @@ settings:
     SWIFT_VERSION: "5.9"
     SWIFT_STRICT_CONCURRENCY: minimal
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "30"
+    CURRENT_PROJECT_VERSION: "31"
     DEVELOPMENT_LANGUAGE: sv
 
 targets:
@@ -27,6 +27,7 @@ targets:
     platform: iOS
     sources:
       - path: OBDLevel
+      - path: Shared
     dependencies:
       - target: OBDLevelWatch
         embed: true
@@ -64,7 +65,8 @@ targets:
       - path: OBDLevel/Transport
       - path: OBDLevel/Vehicle
       - path: OBDLevel/AppInfo.swift
-    # B30: the Level complication is a ClockKit data source inside the watch
+      - path: Shared
+    # B31: the Level complication is a ClockKit data source inside the watch
     # app itself. No nested WidgetKit extension is embedded, because WatchBridge
     # rewrites CFBundleIdentifier but not WKAppBundleIdentifier.
     settings:
@@ -79,7 +81,7 @@ targets:
         CODE_SIGN_STYLE: Automatic
 
   # The old WidgetKit complication source remains in OBDLevelWatchWidgets/ for
-  # a paid-account/Xcode build, but it is not a target in B30. The shipped
+  # a paid-account/Xcode build, but it is not a target in B31. The shipped
   # complication is OBDLevelWatch/LevelComplication.swift (ClockKit).
 
   OBDLevelTests:

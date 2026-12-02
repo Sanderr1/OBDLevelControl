@@ -61,6 +61,7 @@ struct WatchSettingsView: View {
             }
             .scrollIndicators(.hidden)
         }
+        .preferredColorScheme(appearance == .dark ? .dark : .light)
         .alert("Spara normalhöjd?", isPresented: $confirmSaveNormal) {
             Button("Spara") {
                 Task { await session.saveNormalHeight() }

@@ -3,8 +3,8 @@ import UIKit
 
 // MARK: - Appearance
 
-/// Phone appearance. Dark is still the default so the existing design is
-/// unchanged for current users; System follows the iOS setting.
+/// Phone appearance. Graphite is dark by default; Light and System are kept
+/// because the existing settings screen exposes them.
 enum AppAppearance: String, CaseIterable, Identifiable {
     case dark
     case light
@@ -31,42 +31,29 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 
 // MARK: - Palette
 
-/// Every colour is a dynamic UIKit colour, so a single set of view code works
-/// in both appearances. `Palette` used to be fixed dark colours; switching to
-/// light left black text on black cards.
+/// Backwards-compatible names used across the existing screens. The actual
+/// values come from `Graphite` so every view shares one palette.
 enum Palette {
-    static let bg = dual(0x0D1016, 0xF3F5F9)
-    static let surface = dual(0x191F29, 0xFFFFFF)
-    static let surfaceAlt = dual(0x141922, 0xE9EDF3)
-    static let line = dual(0x2B3340, 0xD3DAE4)
-    static let muted = dual(0xA3ADBC, 0x5C6675)
-    static let ink = dual(0xF4F6FA, 0x141922)
-    static let blue = dual(0xA5C8FF, 0x1B5FA8)
-    static let amber = dual(0xFFD183, 0x8A5300)
-    static let tabActive = dual(0x2A3547, 0xDCE6F5)
-    static let button = dual(0x23334D, 0xD9E7FA)
-    static let buttonLine = dual(0x3B5376, 0xA8C2E4)
-    static let buttonInk = dual(0xE1EDFF, 0x123A66)
-    static let switchOn = dual(0x3265A8, 0x3265A8)
-    static let green = dual(0x6FDD9B, 0x1E7A45)
-    static let danger = dual(0x3A1F27, 0xFBE2E7)
-    static let dangerLine = dual(0x8E4A58, 0xD48A98)
-    static let dangerInk = dual(0xFFD9DE, 0x7A1526)
-
-    private static func dual(_ dark: UInt32, _ light: UInt32) -> Color {
-        Color(uiColor: UIColor { traits in
-            ui(traits.userInterfaceStyle == .light ? light : dark)
-        })
-    }
-
-    private static func ui(_ rgb: UInt32) -> UIColor {
-        UIColor(red: CGFloat((rgb >> 16) & 0xFF) / 255.0,
-                green: CGFloat((rgb >> 8) & 0xFF) / 255.0,
-                blue: CGFloat(rgb & 0xFF) / 255.0,
-                alpha: 1)
-    }
+    static let bg = Graphite.background
+    static let surface = Graphite.card
+    static let surfaceAlt = Graphite.surfaceAlt
+    static let line = Graphite.border
+    static let muted = Graphite.textSecondary
+    static let ink = Graphite.textPrimary
+    static let blue = Graphite.accent
+    static let accent = Graphite.accent
+    static let amber = Graphite.warning
+    static let warning = Graphite.warning
+    static let tabActive = Graphite.button
+    static let button = Graphite.button
+    static let buttonLine = Graphite.border
+    static let buttonInk = Graphite.textPrimary
+    static let switchOn = Graphite.accent
+    static let green = Graphite.connected
+    static let danger = Graphite.destructiveBackground
+    static let dangerLine = Graphite.warning.opacity(0.45)
+    static let dangerInk = Graphite.warning
 }
-
 
 extension Color {
     init(rgb: UInt32) {
@@ -90,9 +77,7 @@ func formatValue(_ value: Double?, decimals: Int) -> String {
 
 struct HairLine: View {
     var body: some View {
-        Rectangle()
-            .fill(Palette.line)
-            .frame(height: 1)
+        GraphiteDivider()
     }
 }
 
@@ -101,17 +86,7 @@ struct SectionHeading: View {
     var trailing: String? = nil
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Palette.ink)
-            Spacer(minLength: 8)
-            if let trailing {
-                Text(trailing)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Palette.amber)
-            }
-        }
+        GraphiteSectionHeader(title: title, trailing: trailing)
     }
 }
 
@@ -125,11 +100,11 @@ struct Card<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .background(Graphite.card)
+            .clipShape(RoundedRectangle(cornerRadius: Graphite.cardRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .stroke(Palette.line, lineWidth: 1)
+                RoundedRectangle(cornerRadius: Graphite.cardRadius, style: .continuous)
+                    .strokeBorder(Graphite.border, lineWidth: 1)
             )
     }
 }
@@ -137,20 +112,20 @@ struct Card<Content: View>: View {
 struct ValueRow: View {
     let title: String
     var value: String = ""
-    var valueColor: Color = Palette.ink
+    var valueColor: Color = Graphite.textPrimary
 
     var body: some View {
         HStack(spacing: 10) {
             Text(title)
                 .font(.system(size: 13))
-                .foregroundStyle(Palette.muted)
+                .foregroundStyle(Graphite.textSecondary)
             Spacer(minLength: 8)
             Text(value)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 13, weight: .medium).monospacedDigit())
                 .foregroundStyle(valueColor)
                 .multilineTextAlignment(.trailing)
         }
-        .padding(.horizontal, 13)
+        .padding(.horizontal, Graphite.cardInset)
         .padding(.vertical, 12)
         .frame(minHeight: 44)
         .accessibilityElement(children: .combine)
@@ -168,27 +143,29 @@ struct SwitchRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(enabled ? Palette.ink : Palette.muted)
+                    .foregroundStyle(enabled ? Graphite.textPrimary : Graphite.textSecondary)
                 if let detail {
                     Text(detail)
                         .font(.system(size: 11))
-                        .foregroundStyle(Palette.muted)
+                        .foregroundStyle(Graphite.textSecondary)
                 }
             }
             Spacer(minLength: 8)
             Toggle("", isOn: $isOn)
                 .labelsHidden()
-                .tint(Palette.switchOn)
+                .tint(Graphite.accent)
                 .disabled(!enabled)
                 .accessibilityLabel(title)
                 .accessibilityHint(detail ?? "")
         }
-        .padding(.horizontal, 13)
+        .padding(.horizontal, Graphite.cardInset)
         .padding(.vertical, 10)
         .frame(minHeight: 58)
     }
 }
 
+/// Compact metric tile used by the secondary System screen. The overview uses
+/// `GraphiteWheelTile` with the larger 36 pt height value.
 struct WheelCard: View {
     let title: String
     let text: String
@@ -196,41 +173,42 @@ struct WheelCard: View {
     var stale: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
                 Text(title)
-                    .font(.system(size: 11))
-                    .foregroundStyle(stale ? Palette.amber : Palette.muted)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(stale ? Graphite.warning : Graphite.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 if stale {
                     Text("GAMMAL")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.system(size: 8, weight: .semibold))
                         .tracking(0.4)
-                        .foregroundStyle(Palette.amber)
+                        .foregroundStyle(Graphite.warning)
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(text)
-                    .font(.system(size: 32, weight: .semibold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(stale ? Palette.amber : Palette.ink)
+                    .font(.system(size: 28, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(stale ? Graphite.warning : Graphite.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                 if !unit.isEmpty {
                     Text(unit)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Palette.muted)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Graphite.textSecondary)
                 }
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 78, alignment: .leading)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Palette.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading)
+        .padding(.horizontal, Graphite.cardInset)
+        .padding(.vertical, 12)
+        .background(Graphite.card)
+        .clipShape(RoundedRectangle(cornerRadius: Graphite.tileRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(stale ? Palette.amber.opacity(0.6) : Palette.line, lineWidth: 1)
+            RoundedRectangle(cornerRadius: Graphite.tileRadius, style: .continuous)
+                .strokeBorder(stale ? Graphite.warning.opacity(0.45) : Graphite.border,
+                              lineWidth: 1)
         )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
@@ -245,29 +223,12 @@ struct ActionButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .foregroundStyle(enabled ? Palette.buttonInk : Palette.muted)
-                .background(enabled ? Palette.button : Palette.surfaceAlt)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(running ? Palette.blue : (enabled ? Palette.buttonLine : Palette.line),
-                                lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .accessibilityLabel(title)
+        GraphiteActionButton(title: title, running: running, enabled: enabled, action: action)
     }
 }
 
-/// Two big primary controls on the overview. Slam is deliberately red-toned;
-/// Normal uses the ordinary blue button palette.
+/// Legacy two-line primary button kept for any screen that has not moved to
+/// `GraphitePrimaryButton` yet.
 struct BigActionButton: View {
     let title: String
     let subtitle: String
@@ -276,37 +237,14 @@ struct BigActionButton: View {
     var enabled: Bool = true
     let action: () -> Void
 
-    private var fill: Color { destructive ? Palette.danger : Palette.button }
-    private var border: Color { destructive ? Palette.dangerLine : Palette.buttonLine }
-    private var ink: Color { destructive ? Palette.dangerInk : Palette.buttonInk }
-
     var body: some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Text(title)
-                    .font(.system(size: 20, weight: .bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Text(subtitle)
-                    .font(.system(size: 10, weight: .semibold))
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.75)
-                    .multilineTextAlignment(.center)
-                    .opacity(0.8)
-            }
-            .frame(maxWidth: .infinity, minHeight: 66)
-            .foregroundStyle(enabled ? ink : Palette.muted)
-            .background(enabled ? fill : Palette.surfaceAlt)
-            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .stroke(running ? Palette.blue : (enabled ? border : Palette.line),
-                            lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .accessibilityLabel("\(title), \(subtitle)")
+        GraphitePrimaryButton(title: title,
+                              subtitle: subtitle,
+                              icon: destructive ? "arrow.down" : "arrow.up",
+                              destructive: destructive,
+                              running: running,
+                              enabled: enabled,
+                              action: action)
     }
 }
 
@@ -317,7 +255,7 @@ struct FieldCaption: View {
         Text(text)
             .font(.system(size: 9, weight: .semibold))
             .tracking(0.6)
-            .foregroundStyle(Palette.muted)
+            .foregroundStyle(Graphite.textSecondary)
     }
 }
 
@@ -333,11 +271,11 @@ struct FieldBox<Content: View>: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.surfaceAlt)
+            .background(Graphite.surfaceAlt)
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Palette.line, lineWidth: 1)
+                    .strokeBorder(Graphite.border, lineWidth: 1)
             )
     }
 }
@@ -356,7 +294,7 @@ struct HexField: View {
                 FieldCaption(text: label)
                 TextField("", text: $text)
                     .font(.system(size: 14, design: .monospaced))
-                    .foregroundStyle(Palette.ink)
+                    .foregroundStyle(Graphite.textPrimary)
                     .textFieldStyle(.plain)
                     .keyboardType(.asciiCapable)
                     .textInputAutocapitalization(.characters)

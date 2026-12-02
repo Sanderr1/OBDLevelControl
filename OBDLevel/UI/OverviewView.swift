@@ -10,6 +10,13 @@ struct OverviewView: View {
     @State private var confirmAction: ConfirmAction?
     @State private var showMore = false
 
+    // Vent timing is measured entirely in the view. It reads the published
+    // routine state and never touches the BLE/UDS sequence itself.
+    @State private var ventPhaseStart: Date?
+    @State private var ventPhaseName: String?
+    @State private var lastVentDuration: TimeInterval?
+    @State private var lastVentName: String?
+
     private enum ConfirmAction: Identifiable {
         case slam
         case vent(VentTarget)
@@ -25,12 +32,12 @@ struct OverviewView: View {
     }
 
     private let columns = [
-        GridItem(.flexible(), spacing: 8),
-        GridItem(.flexible(), spacing: 8)
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10)
     ]
 
     var body: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: Graphite.sectionGap) {
             rideSection
             heightsSection
             moreSection
@@ -44,6 +51,8 @@ struct OverviewView: View {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
+        .onChange(of: service.busy) { _, _ in syncVentClock() }
+        .onChange(of: service.lastAction?.id) { _, _ in syncVentClock() }
         .confirmationDialog(confirmTitle,
                             isPresented: Binding(get: { confirmAction != nil },
                                                  set: { if !$0 { confirmAction = nil } }),
@@ -107,67 +116,94 @@ struct OverviewView: View {
 
     private var rideSection: some View {
         VStack(spacing: 10) {
-            SectionHeading(title: "Snabbkontroll",
-                           trailing: demo.enabled ? "Simulering" : (liveReady ? "Live" : "Offline"))
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Snabbkontroll")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Graphite.textPrimary)
+                Spacer(minLength: 8)
+                statusBadge
+            }
 
-            Card {
-                HStack(spacing: 10) {
-                    BigActionButton(title: "Slam",
-                                    subtitle: "Nivå av\nvent fram + bak",
-                                    destructive: true,
-                                    enabled: slamEnabled) {
-                        confirmAction = .slam
+            GraphiteCard {
+                VStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        GraphitePrimaryButton(title: "Slam",
+                                              subtitle: "Sänk bilen",
+                                              icon: "arrow.down",
+                                              destructive: true,
+                                              running: slamRunning,
+                                              enabled: slamEnabled) {
+                            confirmAction = .slam
+                        }
+                        GraphitePrimaryButton(title: "Normal",
+                                              subtitle: "Normalhöjd",
+                                              icon: "arrow.up",
+                                              running: normalRunning,
+                                              enabled: normalEnabled) {
+                            normal()
+                        }
                     }
-                    BigActionButton(title: "Normal",
-                                    subtitle: "Nivå på\nnormalhöjd",
-                                    enabled: normalEnabled) {
-                        normal()
-                    }
-                }
-                .padding(11)
 
-                if service.canStop {
-                    HairLine()
-                    HStack(spacing: 8) {
-                        ActionButton(title: "Stoppa", running: true) {
+                    if service.canStop {
+                        GraphiteActionButton(title: "Stoppa", running: true) {
                             service.requestStop()
                         }
                     }
-                    .padding(11)
-                }
 
-                HairLine()
-                Text(rideStatus)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Palette.muted)
-                    .lineLimit(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
+                    GraphiteDivider()
 
-                if !demo.enabled, transport.ready, let warning = levelWarning {
-                    HairLine()
-                    HStack(spacing: 7) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 11))
-                        Text(warning)
-                            .font(.system(size: 11, weight: .semibold))
-                        Spacer(minLength: 0)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(rideStatus)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Graphite.textSecondary)
+                            .lineLimit(4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        ventTimerRow
                     }
-                    .foregroundStyle(Palette.amber)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
+
+                    if !demo.enabled, transport.ready, let warning = levelWarning {
+                        GraphiteDivider()
+                        HStack(spacing: 7) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.system(size: 12, weight: .medium))
+                            Text(warning)
+                                .font(.system(size: 11, weight: .medium))
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundStyle(Graphite.warning)
+                    }
                 }
+                .padding(12)
             }
 
             if !demo.enabled {
                 Text("Slam stänger av nivåregleringen och ventilerar fram och bak i tur. Normal slår på nivåregleringen, väntar tills bilen är tillbaka på den sparade normalhöjden och höjer fram/bak vid behov. Kör inte förrän Normal säger att höjden är nådd.")
                     .font(.system(size: 11))
-                    .foregroundStyle(Palette.muted)
+                    .foregroundStyle(Graphite.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 2)
             }
         }
+    }
+
+    private var statusBadge: some View {
+        let color = demo.enabled
+            ? Graphite.warning
+            : (liveReady ? Graphite.connected : Graphite.warning)
+        let text = demo.enabled ? "SIMULERING" : (liveReady ? "LIVE" : "OFFLINE")
+        return HStack(spacing: 6) {
+            GraphiteStatusDot(color: color, size: 6)
+            Text(text)
+                .font(.system(size: 9, weight: .semibold))
+                .tracking(0.7)
+                .foregroundStyle(color)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(Graphite.surfaceAlt)
+        .clipShape(Capsule())
+        .overlay(Capsule().strokeBorder(Graphite.border, lineWidth: 1))
     }
 
     /// A write is only allowed with a live adapter and a verified module 34.
@@ -189,6 +225,16 @@ struct OverviewView: View {
         if demo.enabled { return true }
         guard liveReady, !service.busy else { return false }
         return service.hasRoutine(.levelOn) && service.normalBaseline != nil
+    }
+
+    private var slamRunning: Bool {
+        guard service.busy, let role = service.lastAction?.role else { return false }
+        return role == .levelOff || role == .ventFront || role == .ventRear
+    }
+
+    private var normalRunning: Bool {
+        guard service.busy, let role = service.lastAction?.role else { return false }
+        return role == .levelOn || role == .raiseFront || role == .raiseRear
     }
 
     private var levelWarning: String? {
@@ -220,18 +266,68 @@ struct OverviewView: View {
         return service.statusLine.isEmpty ? "Redo." : service.statusLine
     }
 
+    // MARK: Vent timing (display only)
+
+    @ViewBuilder private var ventTimerRow: some View {
+        if let start = ventPhaseStart, let name = ventPhaseName {
+            HStack(spacing: 8) {
+                Image(systemName: "timer")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Graphite.accent)
+                GraphiteVentClock(startedAt: start, name: name)
+                Spacer(minLength: 0)
+            }
+        } else if let duration = lastVentDuration {
+            HStack(spacing: 8) {
+                Image(systemName: "timer")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Graphite.textSecondary)
+                Text("Senaste \(lastVentName ?? "luftning") · \(GraphiteClock.text(duration))")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(Graphite.textSecondary)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    /// Starts, switches and freezes the clock when `lastAction` changes from
+    /// vent front to vent rear (Slam) or when the whole routine ends.
+    private func syncVentClock() {
+        let role = service.lastAction?.role
+        let isVent = role == .ventFront || role == .ventRear
+
+        guard service.busy, isVent else {
+            if let start = ventPhaseStart {
+                lastVentDuration = Date().timeIntervalSince(start)
+                lastVentName = ventPhaseName
+            }
+            ventPhaseStart = nil
+            ventPhaseName = nil
+            return
+        }
+
+        let name = role == .ventFront ? "Vent fram" : "Vent bak"
+        guard ventPhaseStart == nil || ventPhaseName != name else { return }
+        if let start = ventPhaseStart, let old = ventPhaseName {
+            lastVentDuration = Date().timeIntervalSince(start)
+            lastVentName = old
+        }
+        ventPhaseStart = Date()
+        ventPhaseName = name
+    }
+
     // MARK: Heights
 
     private var heightsSection: some View {
         VStack(spacing: 10) {
-            SectionHeading(title: "Hjulhöjd", trailing: heightsCaption)
+            GraphiteSectionHeader(title: "Hjulhöjd", trailing: heightsCaption)
 
-            LazyVGrid(columns: columns, spacing: 8) {
+            LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(WheelSlot.allCases, id: \.self) { slot in
-                    WheelCard(title: slot.title,
-                              text: heightText(slot),
-                              unit: "mm",
-                              stale: isStale(slot))
+                    GraphiteWheelTile(title: slot.title,
+                                      value: heightText(slot),
+                                      unit: "mm",
+                                      stale: isStale(slot))
                 }
             }
 
@@ -247,29 +343,30 @@ struct OverviewView: View {
             }
 
             if !demo.enabled {
-                HStack(alignment: .center, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Normalhöjd")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(Palette.muted)
-                        Text(service.normalBaselineSummary)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(Palette.ink)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
+                GraphiteCard(padding: 12) {
+                    HStack(alignment: .center, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Normalhöjd")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Graphite.textSecondary)
+                            Text(service.normalBaselineSummary)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(Graphite.textPrimary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                        Spacer(minLength: 6)
+                        Button {
+                            Task { await service.saveNormalHeight() }
+                        } label: {
+                            Text(service.normalBaseline == nil ? "Spara nu" : "Uppdatera")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(canSaveBaseline ? Graphite.accent : Graphite.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canSaveBaseline)
                     }
-                    Spacer(minLength: 6)
-                    Button {
-                        Task { await service.saveNormalHeight() }
-                    } label: {
-                        Text(service.normalBaseline == nil ? "Spara nu" : "Uppdatera")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(canSaveBaseline ? Palette.blue : Palette.muted)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSaveBaseline)
                 }
-                .padding(.horizontal, 2)
             }
         }
     }
@@ -319,7 +416,7 @@ struct OverviewView: View {
     // MARK: Everything else, folded away
 
     private var moreSection: some View {
-        Card {
+        GraphiteCard {
             DisclosureGroup(isExpanded: $showMore) {
                 VStack(spacing: 0) {
                     HairLine()
@@ -328,9 +425,9 @@ struct OverviewView: View {
                         if axle == .rear { HairLine() }
                         HStack(spacing: 8) {
                             Text(axle.heading)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Palette.ink)
-                                .frame(width: 46, alignment: .leading)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Graphite.textPrimary)
+                                .frame(width: 42, alignment: .leading)
 
                             ActionButton(title: "Höj", enabled: rideEnabled(axle, up: true)) {
                                 ride(axle, up: true)
@@ -339,7 +436,8 @@ struct OverviewView: View {
                                 ride(axle, up: false)
                             }
                         }
-                        .padding(11)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
                     }
 
                     HairLine()
@@ -360,12 +458,12 @@ struct OverviewView: View {
                             }
                         }
                     }
-                    .padding(11)
+                    .padding(12)
 
                     HairLine()
                     Text(controlStatus)
                         .font(.system(size: 12))
-                        .foregroundStyle(Palette.muted)
+                        .foregroundStyle(Graphite.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
@@ -373,19 +471,19 @@ struct OverviewView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Palette.blue)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Graphite.accent)
                     Text("Fler kontroller")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Palette.ink)
+                        .foregroundStyle(Graphite.textPrimary)
                     Spacer(minLength: 8)
                     Text(levelOn ? "Nivåreglering på" : "Axel för axel · luftning")
                         .font(.system(size: 11))
-                        .foregroundStyle(Palette.muted)
+                        .foregroundStyle(Graphite.textSecondary)
                         .lineLimit(1)
                 }
             }
-            .tint(Palette.blue)
+            .tint(Graphite.textSecondary)
             .padding(.horizontal, 13)
             .padding(.vertical, 12)
         }

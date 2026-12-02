@@ -15,6 +15,12 @@ struct WatchContentView: View {
     @State private var showSettings = false
     @State private var page = 0
 
+    // Vent timing is a display-only observation of the published routine state.
+    @State private var ventPhaseStart: Date?
+    @State private var ventPhaseName: String?
+    @State private var lastVentDuration: TimeInterval?
+    @State private var lastVentName: String?
+
     private enum Move: String, Identifiable {
         case slam
         case normal
@@ -30,16 +36,16 @@ struct WatchContentView: View {
         .make(appearance)
     }
 
-    // B29 display metrics. Large is the default because the 30 pt tiles were
-    // hard to read at a glance; the toggle keeps the compact layout available.
+    // Graphite metrics. The height value is deliberately around 28 pt so the
+    // 2×2 grid stays readable at a glance without crowding the watch face.
     private var labelSize: CGFloat { largeUI ? 10.5 : 9.5 }
-    private var valueSize: CGFloat { largeUI ? 36 : 30 }
+    private var valueSize: CGFloat { largeUI ? 28 : 26 }
     private var unitSize: CGFloat { largeUI ? 10 : 9 }
-    private var tileInset: CGFloat { largeUI ? 7 : 9 }
-    private var actionTitleSize: CGFloat { largeUI ? 18 : 16 }
+    private var tileInset: CGFloat { largeUI ? 8 : 9 }
+    private var actionTitleSize: CGFloat { largeUI ? 17 : 15 }
     private var actionSubtitleSize: CGFloat { largeUI ? 10 : 9 }
-    private var actionIconSize: CGFloat { largeUI ? 17 : 15 }
-    private var actionHeight: CGFloat { largeUI ? 78 : (remoteMode ? 68 : 60) }
+    private var actionIconSize: CGFloat { largeUI ? 20 : 18 }
+    private var actionHeight: CGFloat { largeUI ? 76 : (remoteMode ? 66 : 60) }
 
     private var appearanceBinding: Binding<WatchAppearance> {
         Binding(
@@ -49,9 +55,8 @@ struct WatchContentView: View {
     }
 
     var body: some View {
-        // One timeline for the whole screen. Three separate TimelineViews used
-        // to update the header, tiles and status line at slightly different
-        // instants, so the age could disagree with the stale marker.
+        // One timeline for the whole screen so the header, tiles and stale
+        // marker always agree on the current instant.
         TimelineView(.periodic(from: .now, by: 2)) { context in
             ZStack {
                 palette.background.ignoresSafeArea()
@@ -72,6 +77,8 @@ struct WatchContentView: View {
         .onChange(of: remoteMode) { _, on in
             if on { page = 1 }
         }
+        .onChange(of: service.busy) { _, _ in syncVentClock() }
+        .onChange(of: service.lastAction?.id) { _, _ in syncVentClock() }
         .onOpenURL { url in
             handleOpenURL(url)
         }
@@ -88,6 +95,7 @@ struct WatchContentView: View {
                 .environmentObject(transport)
                 .environmentObject(service)
         }
+        .preferredColorScheme(appearance == .dark ? .dark : .light)
     }
 
     private func alert(for move: Move) -> Alert {
@@ -148,14 +156,14 @@ struct WatchContentView: View {
         return HStack(spacing: 5) {
             Circle()
                 .fill(color)
-                .frame(width: 7, height: 7)
+                .frame(width: 6, height: 6)
 
             Text(statusTitle(now: now))
-                .font(.system(size: 10.5, weight: .semibold))
+                .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(color)
 
             Text(ageText(age))
-                .font(.system(size: 10.5, weight: .regular))
+                .font(.system(size: 10, weight: .regular))
                 .monospacedDigit()
                 .foregroundStyle(palette.secondary)
 
@@ -168,8 +176,8 @@ struct WatchContentView: View {
                     Image(systemName: "stop.fill")
                         .font(.system(size: 9, weight: .bold))
                         .frame(width: 24, height: 24)
-                        .foregroundStyle(.white)
-                        .background(palette.red, in: Circle())
+                        .foregroundStyle(palette.background)
+                        .background(palette.orange, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Stoppa rörelsen")
@@ -177,8 +185,8 @@ struct WatchContentView: View {
                 Button {
                     showSettings = true
                 } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(palette.secondary)
                         .frame(width: 26, height: 26)
                         .contentShape(Rectangle())
@@ -214,7 +222,7 @@ struct WatchContentView: View {
         if !service.ecuOpen { return palette.orange }
         if service.busy { return palette.blue }
         if !session.heightUpdates { return palette.blue }
-        guard let last = service.lastGoodReadAt else { return palette.yellow }
+        guard let last = service.lastGoodReadAt else { return palette.orange }
         if service.readFailureStreak >= 3 || now.timeIntervalSince(last) > 8 {
             return palette.orange
         }
@@ -244,7 +252,6 @@ struct WatchContentView: View {
                     .fill(page == 1 ? palette.text : palette.tertiary)
                     .frame(width: 5, height: 5)
             }
-            .animation(.easeInOut(duration: 0.18), value: page)
         }
         .padding(.horizontal, 8)
         .frame(height: 12)
@@ -253,14 +260,14 @@ struct WatchContentView: View {
     // MARK: - Heights page
 
     private func heightsPage(now: Date) -> some View {
-        // Manual mode keeps the last values visible without flashing the orange
-        // stale warning every time the age passes eight seconds.
+        // Manual mode keeps the last values visible without flashing the stale
+        // warning every time the age passes eight seconds.
         let stale = session.heightUpdates
             && (service.lastGoodReadAt
                 .map { now.timeIntervalSince($0) > 8 } ?? true)
 
         return GeometryReader { geo in
-            let gap: CGFloat = 6
+            let gap: CGFloat = 7
             let row = max(0, (geo.size.height - gap) / 2)
 
             VStack(spacing: gap) {
@@ -297,7 +304,7 @@ struct WatchContentView: View {
 
                 if old {
                     Text("GAMMAL")
-                        .font(.system(size: 7, weight: .bold))
+                        .font(.system(size: 7, weight: .semibold))
                         .tracking(0.3)
                         .foregroundStyle(palette.orange)
                         .lineLimit(1)
@@ -309,8 +316,7 @@ struct WatchContentView: View {
 
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(text)
-                    .font(.system(size: valueSize, weight: .semibold))
-                    .monospacedDigit()
+                    .font(.system(size: valueSize, weight: .semibold).monospacedDigit())
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
                     .foregroundStyle(value == nil
@@ -325,14 +331,14 @@ struct WatchContentView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, tileInset)
-        .padding(.vertical, 7)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(palette.card,
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: Graphite.cardRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(old ? palette.orange.opacity(0.7) : palette.separator,
-                              lineWidth: old ? 1 : 0.5)
+            RoundedRectangle(cornerRadius: Graphite.cardRadius, style: .continuous)
+                .strokeBorder(old ? palette.orange.opacity(0.55) : palette.separator,
+                              lineWidth: 1)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(slot.title)
@@ -357,7 +363,7 @@ struct WatchContentView: View {
                         actionButton(title: "SÄNK",
                                      subtitle: service.normalBaseline == nil ? "Slam · normalhöjd?" : "Slam",
                                      icon: "arrow.down",
-                                     tint: palette.red,
+                                     destructive: true,
                                      enabled: canMove) {
                             pendingMove = .slam
                         }
@@ -365,7 +371,7 @@ struct WatchContentView: View {
                         actionButton(title: "HÖJ",
                                      subtitle: "Normal",
                                      icon: "arrow.up",
-                                     tint: palette.green,
+                                     destructive: false,
                                      enabled: canMove && service.normalBaseline != nil) {
                             pendingMove = .normal
                         }
@@ -373,6 +379,7 @@ struct WatchContentView: View {
                 }
 
                 levelRow(enabled: canMove)
+                ventClockRow
 
                 if transport.ready && !service.canStop {
                     disconnectButton
@@ -392,23 +399,79 @@ struct WatchContentView: View {
         .scrollIndicators(.hidden)
     }
 
+    @ViewBuilder private var ventClockRow: some View {
+        if let start = ventPhaseStart, let name = ventPhaseName {
+            HStack(spacing: 6) {
+                Image(systemName: "timer")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.blue)
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text("\(name) · \(GraphiteClock.text(context.date.timeIntervalSince(start)))")
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(palette.text)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: 18)
+        } else if let duration = lastVentDuration {
+            HStack(spacing: 6) {
+                Image(systemName: "timer")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.secondary)
+                Text("Senaste \(lastVentName ?? "luftning") · \(GraphiteClock.text(duration))")
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(palette.secondary)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: 18)
+        }
+    }
+
+    private func syncVentClock() {
+        let role = service.lastAction?.role
+        let isVent = role == .ventFront || role == .ventRear
+
+        guard service.busy, isVent else {
+            if let start = ventPhaseStart {
+                lastVentDuration = Date().timeIntervalSince(start)
+                lastVentName = ventPhaseName
+            }
+            ventPhaseStart = nil
+            ventPhaseName = nil
+            return
+        }
+
+        let name = role == .ventFront ? "Vent fram" : "Vent bak"
+        guard ventPhaseStart == nil || ventPhaseName != name else { return }
+        if let start = ventPhaseStart, let old = ventPhaseName {
+            lastVentDuration = Date().timeIntervalSince(start)
+            lastVentName = old
+        }
+        ventPhaseStart = Date()
+        ventPhaseName = name
+    }
+
     private var connectButton: some View {
         Button {
             session.connectNow()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Image(systemName: "antenna.radiowaves.left.and.right")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
                 Text("Anslut adapter")
                     .font(.system(size: 13, weight: .semibold))
             }
             .frame(maxWidth: .infinity, minHeight: 38)
-            .foregroundStyle(.white)
+            .foregroundStyle(palette.blue)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(palette.blue,
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(palette.card,
+                    in: RoundedRectangle(cornerRadius: Graphite.controlRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Graphite.controlRadius, style: .continuous)
+                .strokeBorder(palette.separator, lineWidth: 1)
+        }
         .accessibilityLabel("Anslut adapter")
     }
 
@@ -418,12 +481,12 @@ struct WatchContentView: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "antenna.radiowaves.left.and.right.slash")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 10, weight: .medium))
                 Text("Koppla från")
                     .font(.system(size: 10.5, weight: .semibold))
             }
             .frame(maxWidth: .infinity, minHeight: 30)
-            .foregroundStyle(palette.red)
+            .foregroundStyle(palette.orange)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -431,7 +494,7 @@ struct WatchContentView: View {
                     in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(palette.separator, lineWidth: 0.5)
+                .strokeBorder(palette.separator, lineWidth: 1)
         }
         .disabled(service.busy)
         .accessibilityLabel("Koppla från adaptern")
@@ -448,21 +511,25 @@ struct WatchContentView: View {
     private func actionButton(title: String,
                               subtitle: String,
                               icon: String,
-                              tint: Color,
+                              destructive: Bool,
                               enabled: Bool,
                               action: @escaping () -> Void) -> some View {
-        let fill = enabled ? tint : palette.card
-        let ink = enabled ? Color.white : palette.tertiary
+        let fill = enabled
+            ? (destructive ? Graphite.destructiveBackground : Graphite.button)
+            : palette.card
+        let ink = enabled
+            ? (destructive ? palette.orange : palette.text)
+            : palette.tertiary
 
         return Button(action: action) {
-            VStack(spacing: 1) {
+            VStack(spacing: 2) {
                 Image(systemName: icon)
-                    .font(.system(size: actionIconSize, weight: .bold))
+                    .font(.system(size: actionIconSize, weight: .light))
                 Text(title)
-                    .font(.system(size: actionTitleSize, weight: .bold))
+                    .font(.system(size: actionTitleSize, weight: .semibold))
                 Text(subtitle)
                     .font(.system(size: actionSubtitleSize, weight: .regular))
-                    .opacity(0.82)
+                    .foregroundStyle(enabled ? palette.secondary : palette.tertiary)
             }
             .frame(maxWidth: .infinity, minHeight: actionHeight)
             .foregroundStyle(ink)
@@ -470,11 +537,11 @@ struct WatchContentView: View {
         }
         .buttonStyle(.plain)
         .background(fill,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: Graphite.controlRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(enabled ? Color.clear : palette.separator,
-                              lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: Graphite.controlRadius, style: .continuous)
+                .strokeBorder(enabled ? palette.separator : palette.separator.opacity(0.6),
+                              lineWidth: 1)
         }
         .disabled(!enabled)
         .accessibilityLabel("\(title), \(subtitle)")
@@ -484,19 +551,23 @@ struct WatchContentView: View {
         Button {
             session.stopMove()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Image(systemName: "stop.fill")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 12, weight: .medium))
                 Text("STOPPA")
-                    .font(.system(size: actionTitleSize, weight: .bold))
+                    .font(.system(size: actionTitleSize, weight: .semibold))
             }
             .frame(maxWidth: .infinity, minHeight: actionHeight)
-            .foregroundStyle(.white)
+            .foregroundStyle(palette.orange)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(palette.red,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Graphite.destructiveBackground,
+                    in: RoundedRectangle(cornerRadius: Graphite.controlRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Graphite.controlRadius, style: .continuous)
+                .strokeBorder(palette.orange.opacity(0.45), lineWidth: 1)
+        }
         .accessibilityLabel("Stoppa rörelsen")
     }
 
@@ -504,15 +575,15 @@ struct WatchContentView: View {
         let on = service.levelControlState == .on
         let unknown = service.levelControlState == .unknown
         let pending = session.levelSwitching || service.levelControlPending
-        let tint: Color = on ? palette.green : (unknown ? palette.yellow : palette.orange)
+        let tint: Color = on ? palette.green : (unknown ? palette.orange : palette.orange)
 
         return HStack(spacing: 8) {
             ZStack {
                 Circle()
-                    .fill(tint.opacity(0.15))
+                    .fill(tint.opacity(0.14))
                     .frame(width: 30, height: 30)
-                Image(systemName: "car.fill")
-                    .font(.system(size: 13, weight: .semibold))
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(tint)
             }
 
@@ -547,10 +618,10 @@ struct WatchContentView: View {
         .padding(.horizontal, 10)
         .frame(height: largeUI ? 56 : (remoteMode ? 50 : 46))
         .background(palette.card,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: Graphite.controlRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(palette.separator, lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: Graphite.controlRadius, style: .continuous)
+                .strokeBorder(palette.separator, lineWidth: 1)
         }
         .opacity(enabled ? 1 : 0.5)
     }
