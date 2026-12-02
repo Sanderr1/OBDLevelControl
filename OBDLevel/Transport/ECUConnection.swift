@@ -342,6 +342,13 @@ final class ECUConnection {
             if last.count < 5 { return last }
             let status = last[4]
             // 0x00 not active, 0x01 running, 0x02 finished ok, 0x03 finished with error
+            if status == 0x03 {
+                // B30: 0x03 is a failed basic setting, not a success. Reporting
+                // "klar" here hid refused routines and could let the user drive
+                // with the car only half raised.
+                throw OBDError.badResponse(String(format: "rutin %04X avslutades med fel (03) · %@",
+                                                  rid, last.hex))
+            }
             if status != 0x01 { return last }
         }
         _ = try? await stopRoutine(rid)

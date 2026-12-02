@@ -33,14 +33,19 @@ final class SiriCoordinator: ObservableObject {
     // MARK: - Entry points
 
     /// Called on launch, when the app becomes active, and when an intent posts
-    /// its notification. The stored command is consumed immediately; a Slam is
-    /// held in `pendingSlam` until the user confirms.
+    /// its notification. A Slam is held in `pendingSlam` until the user
+    /// confirms; a level-on command is kept until it has actually run or the
+    /// 90 s validity window has passed.
     func handlePendingIfNeeded() {
         guard task == nil, !showSlamConfirmation else { return }
-        guard let command = SiriPendingCommand.load() else { return }
-        SiriPendingCommand.clear()
+        guard let entry = SiriPendingCommand.loadEntry() else { return }
+        if SiriPendingCommand.isExpired(entry.storedAt) {
+            SiriPendingCommand.clear()
+            banner = "Siri-kommandot är äldre än 90 s – säg det igen"
+            return
+        }
 
-        switch command {
+        switch entry.command {
         case .slam:
             pendingSlam = true
             showSlamConfirmation = true
@@ -54,14 +59,15 @@ final class SiriCoordinator: ObservableObject {
         guard pendingSlam else { return }
         pendingSlam = false
         showSlamConfirmation = false
+        SiriPendingCommand.clear()
         start(.slam)
     }
 
     func cancelSlam() {
         pendingSlam = false
         showSlamConfirmation = false
+        SiriPendingCommand.clear()
         banner = "Sänkning avbruten"
-        handlePendingIfNeeded()
     }
 
     func dismissBanner() {
@@ -78,20 +84,43 @@ final class SiriCoordinator: ObservableObject {
         banner = "Siri: \(command.displayText)…"
         task = Task { [weak self] in
             guard let self else { return }
-            await self.execute(command)
+            let consumed = await self.execute(command)
+            self.task = nil
+            if consumed {
+                SiriPendingCommand.clear()
+            } else {
+                self.retryOrExpire()
+            }
+        }
+    }
+
+    /// Keeps a level-on command alive while the adapter is busy, but never
+    /// retries forever: after 90 s it is discarded with an explicit message.
+    private func retryOrExpire() {
+        guard let entry = SiriPendingCommand.loadEntry() else { return }
+        if SiriPendingCommand.isExpired(entry.storedAt) {
+            SiriPendingCommand.clear()
+            banner = "Siri-kommandot gick ut – säg det igen"
+            return
+        }
+        task = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard !Task.isCancelled, let self else { return }
             self.task = nil
             self.handlePendingIfNeeded()
         }
     }
 
-    private func execute(_ command: SiriCommand) async {
+    /// Returns true when the command was consumed. A failed routine still
+    /// counts as consumed; retrying it automatically would be dangerous.
+    private func execute(_ command: SiriCommand) async -> Bool {
         guard !demo.enabled else {
             banner = "Demoläge är på – Siri styr inte bilen."
-            return
+            return true
         }
         guard !service.busy, !service.canStop else {
-            banner = "Upptagen – försök igen när appen är klar."
-            return
+            banner = "Upptagen – kommandot sparas och körs när appen är ledig."
+            return false
         }
 
         banner = "Siri: ansluter och verifierar modul 34…"
@@ -99,18 +128,19 @@ final class SiriCoordinator: ObservableObject {
             banner = service.statusLine.isEmpty
                 ? "Kunde inte verifiera modul 34. Stäng watch-appen och försök igen."
                 : service.statusLine
-            return
+            return false
         }
 
         switch command {
         case .slam:
             banner = "Sänker bilen…"
-            await service.slam()
+            await service.slamConfirmingNormalHeight()
         case .levelOn:
             banner = "Slår på nivåregleringen…"
             await service.setLevelControl(true)
         }
         banner = service.statusLine
+        return true
     }
 
     /// Scan/connect/open the ECU with a bounded wait. Nothing is sent to the

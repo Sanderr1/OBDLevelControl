@@ -21,18 +21,34 @@ enum SiriPendingCommand {
     /// Read by `SiriCoordinator` when the app becomes active. Kept in
     /// UserDefaults so a cold launch from Siri does not lose the command.
     static let key = "siri.pendingCommand"
+    static let stampKey = "siri.pendingCommand.at"
+    /// A command is an intent to act now, not a stored setting. An old "slam"
+    /// must never fire when the app is opened hours later.
+    static let maxAge: TimeInterval = 90
 
     static func store(_ command: SiriCommand) {
         UserDefaults.standard.set(command.rawValue, forKey: key)
+        UserDefaults.standard.set(Date(), forKey: stampKey)
+    }
+
+    static func loadEntry() -> (command: SiriCommand, storedAt: Date)? {
+        guard let raw = UserDefaults.standard.string(forKey: key),
+              let command = SiriCommand(rawValue: raw) else { return nil }
+        let storedAt = UserDefaults.standard.object(forKey: stampKey) as? Date ?? .distantPast
+        return (command, storedAt)
     }
 
     static func load() -> SiriCommand? {
-        guard let raw = UserDefaults.standard.string(forKey: key) else { return nil }
-        return SiriCommand(rawValue: raw)
+        loadEntry()?.command
+    }
+
+    static func isExpired(_ storedAt: Date) -> Bool {
+        Date().timeIntervalSince(storedAt) > maxAge
     }
 
     static func clear() {
         UserDefaults.standard.removeObject(forKey: key)
+        UserDefaults.standard.removeObject(forKey: stampKey)
     }
 }
 
@@ -84,7 +100,9 @@ struct OBDLevelShortcuts: AppShortcutsProvider {
             intent: SlamCarIntent(),
             phrases: [
                 "Sänk bilen med \(.applicationName)",
-                "Sänk bilen i \(.applicationName)"
+                "Sänk bilen i \(.applicationName)",
+                "Sänk bilen \(.applicationName)",
+                "Lufta bilen med \(.applicationName)"
             ],
             shortTitle: "Sänk bilen",
             systemImageName: "arrow.down.circle"
@@ -93,7 +111,9 @@ struct OBDLevelShortcuts: AppShortcutsProvider {
             intent: LevelControlOnIntent(),
             phrases: [
                 "Sätt på nivåregleringen med \(.applicationName)",
-                "Slå på nivåreglering i \(.applicationName)"
+                "Slå på nivåreglering i \(.applicationName)",
+                "Sätt på nivåregleringen i \(.applicationName)",
+                "Aktivera nivåregleringen med \(.applicationName)"
             ],
             shortTitle: "Nivåreglering på",
             systemImageName: "car.circle"

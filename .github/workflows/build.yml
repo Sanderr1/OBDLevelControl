@@ -64,7 +64,30 @@ jobs:
             echo "::error::Ingen error-rad hittades – se artifact xcodebuild-log"
           fi
 
-      - name: Verify embedded watch app and B29 assets
+      - name: Run unit tests
+        run: |
+          set -o pipefail
+          DEST=$(xcrun simctl list devices available \
+            | grep -oE 'iPhone [0-9][^()]*' \
+            | head -n 1 \
+            | sed 's/[[:space:]]*$//')
+          if [ -z "$DEST" ]; then
+            echo "::error::no available iPhone simulator"
+            exit 1
+          fi
+          echo "simulator: $DEST"
+          xcodebuild \
+            -project OBDLevel.xcodeproj \
+            -scheme OBDLevel \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,name=$DEST" \
+            -derivedDataPath testbuild \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            test | tee test.log
+
+      - name: Verify embedded watch app and B30 assets
         run: |
           # No `pipefail` here: `find | head` and `grep -q` legitimately close
           # pipes early, which would otherwise look like a verification failure.
@@ -130,22 +153,33 @@ jobs:
 
           APP_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
           WATCH_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$WATCH/Info.plist")
-          check_value "app CFBundleVersion" "$APP_VERSION" "29"
-          check_value "watch CFBundleVersion" "$WATCH_VERSION" "29"
+          check_value "app CFBundleVersion" "$APP_VERSION" "30"
+          check_value "watch CFBundleVersion" "$WATCH_VERSION" "30"
 
           # Swedish App Shortcut phrases must be trained for sv, not en.
           check_value "phone CFBundleDevelopmentRegion" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDevelopmentRegion' "$APP/Info.plist" 2>&1)" "sv"
           check_value "watch CFBundleDevelopmentRegion" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDevelopmentRegion' "$WATCH/Info.plist" 2>&1)" "sv"
 
-          # B29 ships no nested WidgetKit extension: WatchBridge rewrites
+          # B30 ships no nested WidgetKit extension: WatchBridge rewrites
           # CFBundleIdentifier but not WKAppBundleIdentifier.
           if [ -d "$WATCH/PlugIns" ]; then
-            echo "::error::watch app contains PlugIns (B29 must not embed a WidgetKit extension)"
+            echo "::error::watch app contains PlugIns (B30 must not embed a WidgetKit extension)"
             find "$WATCH/PlugIns" -maxdepth 2 -print
             FAIL=1
           else
             echo "OK no watch PlugIns"
           fi
+
+          check_value "phone ITSAppUsesNonExemptEncryption" "$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$APP/Info.plist" 2>&1)" "false"
+          check_value "watch ITSAppUsesNonExemptEncryption" "$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$WATCH/Info.plist" 2>&1)" "false"
+          for bundle in "$APP" "$WATCH"; do
+            if [ -s "$bundle/PrivacyInfo.xcprivacy" ]; then
+              echo "OK PrivacyInfo.xcprivacy in $(basename "$bundle")"
+            else
+              echo "::error::missing PrivacyInfo.xcprivacy in $bundle"
+              FAIL=1
+            fi
+          done
 
           check_value "CLKComplicationPrincipalClass" "$(/usr/libexec/PlistBuddy -c 'Print :CLKComplicationPrincipalClass' "$WATCH/Info.plist" 2>&1)" "OBDLevelWatch.LevelComplicationDataSource"
           for i in 0 1 2 3; do
@@ -156,10 +190,10 @@ jobs:
           check_value "NSUserActivityTypes 0" "$(/usr/libexec/PlistBuddy -c 'Print :NSUserActivityTypes:0' "$WATCH/Info.plist" 2>&1)" "com.dot.obdlevel.connect"
 
           # Prove the new code is in the binaries, not only in the source tree.
-          for needle in "siri.pendingCommand" "SlamCarIntent" "LevelControlOnIntent"; do
+          for needle in "siri.pendingCommand" "SlamCarIntent" "LevelControlOnIntent" "Profilen importerad" "app.appearance"; do
             check_binary "phone binary" "$APP/$APP_EXE" "$needle"
           done
-          for needle in "LevelComplicationDataSource" "com.dot.obdlevel.connect"; do
+          for needle in "LevelComplicationDataSource" "com.dot.obdlevel.connect" "watch.session.heartbeat.v1" "GAMMAL"; do
             check_binary "watch binary" "$WATCH/$WATCH_EXE" "$needle"
           done
 
@@ -190,16 +224,16 @@ jobs:
           fi
 
           if [ "$FAIL" -ne 0 ]; then
-            echo "::error::B29 verification failed"
+            echo "::error::B30 verification failed"
             exit 1
           fi
-          echo "B29 verification passed"
+          echo "B30 verification passed"
 
       - name: Upload diagnostic app bundle
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: OBDLevel-b29-app-diagnostic
+          name: OBDLevel-b30-app-diagnostic
           path: build/Build/Products/Release-iphoneos/OBDLevel.app
           if-no-files-found: ignore
 
@@ -225,3 +259,11 @@ jobs:
         with:
           name: xcodebuild-log
           path: xcodebuild.log
+
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-test-log
+          path: test.log
+          if-no-files-found: ignore

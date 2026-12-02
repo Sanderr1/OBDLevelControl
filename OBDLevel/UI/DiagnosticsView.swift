@@ -13,6 +13,7 @@ struct DiagnosticsView: View {
     @State private var showConsole = false
     @State private var showLog = true
     @State private var copied = false
+    @AppStorage("diagnostics.redact") private var redactExport = true
 
     var body: some View {
         VStack(spacing: 18) {
@@ -342,6 +343,13 @@ struct DiagnosticsView: View {
                         .buttonStyle(.plain)
                     }
 
+                    SwitchRow(title: "Publicera loggen live",
+                              detail: "Visar nya rader direkt i appen. Av sparar batteri och arbete; exporten innehåller ändå hela loggen.",
+                              isOn: logPublishingBinding)
+                    SwitchRow(title: "Dölj identifierare i export",
+                              detail: "Byter ut adapter-UUID och anslutningsdetaljer mot \"dold\".",
+                              isOn: $redactExport)
+
                     if transport.log.isEmpty {
                         Text("Tom logg.")
                             .font(.system(size: 11, design: .monospaced))
@@ -372,17 +380,28 @@ struct DiagnosticsView: View {
         Array(transport.log.suffix(24))
     }
 
+    private var logPublishingBinding: Binding<Bool> {
+        Binding(
+            get: { transport.logPublishingEnabled },
+            set: { transport.setLogPublishing($0) }
+        )
+    }
+
     /// The copy/share payload: everything retained, not just the visible tail,
     /// with a header that identifies the build, the CAN pair and the identity proof.
+    /// Redaction is on by default so a log pasted in a forum does not leak the
+    /// adapter's UUID or the exact link details.
     private var exportText: String {
         let now = Date().formatted(date: .numeric, time: .standard)
         var header: [String] = []
         header.append("OBDLevel \(AppInfo.stamp)" + (demo.enabled ? " · DEMO" : ""))
         header.append("tid: \(now)")
-        header.append("adapter: \(adapterText)")
-        header.append("länk: " + (transport.ready
-                                  ? "\(transport.charInfo) · \(transport.wireMode) · \(transport.linkModeText)"
-                                  : "—"))
+        header.append("adapter: " + (redactExport ? "dold" : adapterText))
+        header.append("länk: " + (redactExport
+                                  ? "dold"
+                                  : (transport.ready
+                                     ? "\(transport.charInfo) · \(transport.wireMode) · \(transport.linkModeText)"
+                                     : "—")))
         let applied = transport.canPairText
         if applied == "—" {
             header.append(String(format: "CAN: %03X→%03X (profil, ej tillämpat denna gång)",
@@ -390,12 +409,29 @@ struct DiagnosticsView: View {
         } else {
             header.append("CAN: \(applied) (\(service.profile.idWidth ?? 4) byte)")
         }
-        header.append("modul 34: " + (service.ecuOpen ? "JA" : "NEJ")
-                      + (service.identityProof.isEmpty ? "" : " · " + service.identityProof))
-        header.append("identitet: " + (service.identityLine.isEmpty ? "—" : service.identityLine))
+        if redactExport {
+            header.append("modul 34: " + (service.ecuOpen ? "JA" : "NEJ"))
+            header.append("identitet: dold")
+        } else {
+            header.append("modul 34: " + (service.ecuOpen ? "JA" : "NEJ")
+                          + (service.identityProof.isEmpty ? "" : " · " + service.identityProof))
+            header.append("identitet: " + (service.identityLine.isEmpty ? "—" : service.identityLine))
+        }
         header.append("normalhöjd: " + service.normalBaselineSummary)
         header.append("status: " + (service.statusLine.isEmpty ? "—" : service.statusLine))
-        return transport.exportLog(header: header)
+
+        let text = transport.exportLog(header: header)
+        guard redactExport else { return text }
+
+        var redacted = text.replacingOccurrences(
+            of: "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}",
+            with: "<uuid>",
+            options: .regularExpression
+        )
+        if !transport.connectedName.isEmpty {
+            redacted = redacted.replacingOccurrences(of: transport.connectedName, with: "Adapter")
+        }
+        return redacted
     }
 
     private func disclosureLabel(_ title: String) -> some View {

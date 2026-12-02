@@ -42,6 +42,8 @@
 		<string>CLKComplicationFamilyGraphicRectangular</string>
 		<string>CLKComplicationFamilyGraphicExtraLarge</string>
 	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Ansluter till OBDeleven-adaptern för att läsa höjder och styra luftfjädringen.</string>
 	<key>NSUserActivityTypes</key>

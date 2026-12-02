@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 /// iOS-style settings sheet. It is deliberately a plain grouped list rather
@@ -13,6 +14,9 @@ struct WatchSettingsView: View {
 
     @AppStorage("watch.largeUI") private var largeUI = true
 
+    @State private var confirmSaveNormal = false
+    @State private var confirmClearDiagnostics = false
+
     private var palette: WatchPalette { .make(appearance) }
 
     var body: some View {
@@ -26,17 +30,20 @@ struct WatchSettingsView: View {
                     sectionTitle("Anslutning")
                     connectionCard
 
+                    sectionTitle("Visning")
+                    displayCard
+
+                    sectionTitle("Normalhöjd")
+                    normalCard
+
                     sectionTitle("Fjärr")
                     remoteCard
 
                     sectionTitle("Utseende")
                     appearanceCard
 
-                    sectionTitle("Visning")
-                    displayCard
-
-                    sectionTitle("Normalhöjd")
-                    normalCard
+                    sectionTitle("Diagnostik")
+                    diagnosticsCard
 
                     sectionTitle("Om")
                     aboutCard
@@ -53,6 +60,22 @@ struct WatchSettingsView: View {
                 .padding(.top, 2)
             }
             .scrollIndicators(.hidden)
+        }
+        .alert("Spara normalhöjd?", isPresented: $confirmSaveNormal) {
+            Button("Spara") {
+                Task { await session.saveNormalHeight() }
+            }
+            Button("Avbryt", role: .cancel) {}
+        } message: {
+            Text("Bilen måste stå på normalhöjd nu. Höjden blir målet som HÖJ strävar mot.")
+        }
+        .alert("Rensa diagnostiken?", isPresented: $confirmClearDiagnostics) {
+            Button("Rensa", role: .destructive) {
+                session.clearDiagnostics()
+            }
+            Button("Avbryt", role: .cancel) {}
+        } message: {
+            Text("Händelseloggen och varningen om föregående session tas bort.")
         }
     }
 
@@ -121,19 +144,13 @@ struct WatchSettingsView: View {
                         ? "Ingen sparad ännu"
                         : session.lastAdapterName,
                       isOn: $session.rememberAdapter)
-            divider
-            toggleRow("Uppdatera höjder",
-                      detail: session.heightUpdates
-                        ? "Läser de fyra hjulen var 2 s"
-                        : "Av – läs manuellt nedan",
-                      isOn: $session.heightUpdates)
 
             if service.ecuOpen {
                 divider
                 actionRow("Läs höjder nu",
                           icon: "arrow.clockwise",
-                          enabled: !service.busy) {
-                    session.retry()
+                          enabled: !service.busy && !session.levelSwitching) {
+                    session.readNow()
                 }
             }
         }
@@ -170,6 +187,7 @@ struct WatchSettingsView: View {
             .font(.system(size: 10.5, weight: .semibold))
             .foregroundStyle(transport.ready ? palette.red : palette.blue)
             .buttonStyle(.plain)
+            .disabled(service.busy)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -197,6 +215,49 @@ struct WatchSettingsView: View {
             return "Söker – stäng telefonappen"
         }
         return "Auto-anslut av"
+    }
+
+    // MARK: - Display
+
+    private var displayCard: some View {
+        card {
+            toggleRow("Stora rutor",
+                      detail: "Större siffror, etiketter och knappar",
+                      isOn: $largeUI)
+            divider
+            toggleRow("Uppdatera höjder",
+                      detail: session.heightUpdates
+                        ? "Läser de fyra hjulen var 2 s"
+                        : "Av – spara batteri, läs manuellt",
+                      isOn: $session.heightUpdates)
+        }
+    }
+
+    // MARK: - Normal height
+
+    private var normalCard: some View {
+        card {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Sparad normalhöjd")
+                    .font(.system(size: 9))
+                    .foregroundStyle(palette.secondary)
+                Text(service.normalBaselineSummary)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(palette.text)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+
+            divider
+            actionRow("Spara normalhöjd",
+                      icon: "square.and.arrow.down",
+                      enabled: service.ecuOpen && !service.busy) {
+                confirmSaveNormal = true
+            }
+        }
     }
 
     // MARK: - Remote
@@ -266,28 +327,101 @@ struct WatchSettingsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Utseende \(mode.title)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    // MARK: - Display
+    // MARK: - Diagnostics
 
-    private var displayCard: some View {
+    private var diagnosticsCard: some View {
         card {
-            toggleRow("Stora rutor",
-                      detail: "Större siffror, etiketter och knappar",
-                      isOn: $largeUI)
-        }
-    }
+            if session.previousSessionUnexpected {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.orange)
+                    Text("Förra sessionen avslutades oväntat. Om en rörelse pågick, kontrollera bilen innan du kör.")
+                        .font(.system(size: 9))
+                        .foregroundStyle(palette.orange)
+                        .lineLimit(3)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                divider
+            }
 
-    // MARK: - Normal height
+            diagnosticRow("Senaste läsning", value: lastReadText)
+            divider
+            diagnosticRow("Misslyckade försök", value: "\(service.readFailureStreak)")
+            divider
+            diagnosticRow("Nivåreglering", value: levelStateText)
+            divider
+            diagnosticRow("Rörelse", value: service.busy ? "pågår" : "ingen")
 
-    private var normalCard: some View {
-        card {
-            actionRow("Spara normalhöjd",
-                      icon: "square.and.arrow.down",
-                      enabled: service.ecuOpen && !service.busy) {
-                Task { await session.saveNormalHeight() }
+            divider
+            VStack(alignment: .leading, spacing: 2) {
+                Text("HÄNDELSER")
+                    .font(.system(size: 8, weight: .semibold))
+                    .tracking(0.5)
+                    .foregroundStyle(palette.secondary)
+
+                if session.diagnostics.isEmpty {
+                    Text("Inga händelser sparade.")
+                        .font(.system(size: 9))
+                        .foregroundStyle(palette.tertiary)
+                } else {
+                    ForEach(Array(session.diagnostics.suffix(6).indices), id: \.self) { index in
+                        Text(session.diagnostics[index])
+                            .font(.system(size: 8, design: .monospaced))
+                            .foregroundStyle(palette.secondary)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+
+            if session.previousSessionUnexpected || !session.diagnostics.isEmpty {
+                divider
+                actionRow("Rensa diagnostik",
+                          icon: "trash",
+                          enabled: !service.busy) {
+                    confirmClearDiagnostics = true
+                }
             }
         }
+    }
+
+    private var lastReadText: String {
+        guard let date = service.lastGoodReadAt else { return "aldrig" }
+        return date.formatted(date: .omitted, time: .standard)
+    }
+
+    private var levelStateText: String {
+        switch service.levelControlState {
+        case .on: return "på · bekräftad"
+        case .off: return "av"
+        case .unknown: return "okänt – kör inte"
+        }
+    }
+
+    private func diagnosticRow(_ title: String, value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.system(size: 10))
+                .foregroundStyle(palette.secondary)
+            Spacer(minLength: 4)
+            Text(value)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(palette.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 32)
     }
 
     // MARK: - About
@@ -353,6 +487,7 @@ struct WatchSettingsView: View {
                 .tint(palette.green)
                 .scaleEffect(0.8)
                 .frame(width: 38)
+                .accessibilityLabel(title)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -387,5 +522,6 @@ struct WatchSettingsView: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.45)
+        .accessibilityLabel(title)
     }
 }

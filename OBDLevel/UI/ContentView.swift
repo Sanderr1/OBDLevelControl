@@ -1,5 +1,6 @@
 import Combine
 import SwiftUI
+import UIKit
 
 enum AppTab: String, CaseIterable, Identifiable {
     case overview
@@ -62,7 +63,6 @@ struct ContentView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
         }
-        .preferredColorScheme(.dark)
         .overlay(alignment: .top) {
             if let banner = siri.banner {
                 SiriBanner(text: banner) { siri.dismissBanner() }
@@ -81,11 +81,25 @@ struct ContentView: View {
             }
         }
         .onAppear {
-            siri.handlePendingIfNeeded()
+            updateIdleTimer()
+            if scenePhase == .active {
+                siri.handlePendingIfNeeded()
+            }
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
-            siri.handlePendingIfNeeded()
+            if phase == .active {
+                updateIdleTimer()
+                siri.handlePendingIfNeeded()
+            } else {
+                // Never keep the screen awake while the app is in the
+                // background; a long routine must be visible to the user.
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
+        }
+        .onChange(of: service.busy) { _, _ in updateIdleTimer() }
+        .onChange(of: service.canStop) { _, _ in updateIdleTimer() }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
         }
         .onReceive(NotificationCenter.default.publisher(for: .siriCommandQueued)) { _ in
             tab = .overview
@@ -95,13 +109,22 @@ struct ContentView: View {
             Button("Avbryt", role: .cancel) { siri.cancelSlam() }
             Button("Sänk", role: .destructive) { siri.confirmSlam() }
         } message: {
-            Text("Siri vill sänka bilen. Nivåregleringen slås av och bilen sänks. Kontrollera att inget står under eller nära bilen.")
+            Text(service.normalBaseline == nil
+                 ? "Siri vill sänka bilen. Bilen måste stå på normalhöjd nu – höjden sparas som referens för Normal. Nivåregleringen slås av och bilen sänks. Kontrollera att inget står under eller nära bilen."
+                 : "Siri vill sänka bilen. Nivåregleringen slås av och bilen sänks. Kontrollera att inget står under eller nära bilen.")
         }
         .sheet(isPresented: $showLink) {
             LinkSheet()
                 .environmentObject(transport)
                 .environmentObject(service)
         }
+    }
+
+    /// Slam/Normal can take minutes. Keep the screen on while a routine is
+    /// running; otherwise iOS auto-lock can suspend the app mid-movement.
+    private func updateIdleTimer() {
+        let running = service.busy || service.canStop
+        UIApplication.shared.isIdleTimerDisabled = running
     }
 }
 
@@ -144,18 +167,20 @@ struct AppHeader: View {
 
                 Spacer(minLength: 8)
 
-                Text(badgeText)
-                    .font(.system(size: 10, weight: .heavy))
-                    .tracking(0.9)
-                    .foregroundStyle(badgeColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(badgeColor.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(badgeColor.opacity(0.45), lineWidth: 1)
-                    )
+                TimelineView(.periodic(from: .now, by: 2)) { context in
+                    Text(badgeText(now: context.date))
+                        .font(.system(size: 10, weight: .heavy))
+                        .tracking(0.9)
+                        .foregroundStyle(badgeColor(now: context.date))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(badgeColor(now: context.date).opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(badgeColor(now: context.date).opacity(0.45), lineWidth: 1)
+                        )
+                }
             }
 
             Button {
@@ -189,16 +214,24 @@ struct AppHeader: View {
         }
     }
 
-    private var badgeText: String {
+    private func badgeText(now: Date) -> String {
         if demo.enabled { return "DEMO" }
         if !transport.ready { return "OFFLINE" }
-        return service.ecuOpen ? "LIVE" : "BLE"
+        guard service.ecuOpen else { return "BLE" }
+        guard let last = service.lastGoodReadAt else { return "VÄNTAR" }
+        if service.readFailureStreak >= 3 || now.timeIntervalSince(last) > 12 {
+            return "FÖRÅLDRAT"
+        }
+        return "LIVE"
     }
 
-    private var badgeColor: Color {
+    private func badgeColor(now: Date) -> Color {
         if demo.enabled { return Palette.amber }
         if !transport.ready { return Palette.amber }
-        return service.ecuOpen ? Palette.green : Palette.amber
+        guard service.ecuOpen else { return Palette.amber }
+        guard let last = service.lastGoodReadAt else { return Palette.amber }
+        return (service.readFailureStreak >= 3 || now.timeIntervalSince(last) > 12)
+            ? Palette.amber : Palette.green
     }
 
     private var dotColor: Color {
@@ -297,8 +330,8 @@ struct LinkSheet: View {
                                         .padding(13)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 } else {
-                                    ForEach(transport.devices) { device in
-                                        if device.id != transport.devices.first?.id { HairLine() }
+                                    ForEach(sortedDevices) { device in
+                                        if device.id != sortedDevices.first?.id { HairLine() }
                                         Button {
                                             transport.connect(device.id)
                                         } label: {
@@ -310,8 +343,13 @@ struct LinkSheet: View {
                                                     Text(device.id.uuidString)
                                                         .font(.system(size: 9, design: .monospaced))
                                                         .foregroundStyle(Palette.muted)
+                                                        .lineLimit(1)
+                                                        .truncationMode(.middle)
                                                 }
                                                 Spacer(minLength: 8)
+                                                Text(signalText(device.rssi))
+                                                    .font(.system(size: 10, design: .monospaced))
+                                                    .foregroundStyle(Palette.muted)
                                                 Image(systemName: "chevron.right")
                                                     .font(.system(size: 12, weight: .semibold))
                                                     .foregroundStyle(Palette.muted)
@@ -321,6 +359,7 @@ struct LinkSheet: View {
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
+                                        .accessibilityLabel("\(device.name), signal \(signalText(device.rssi))")
                                     }
                                 }
                             }
@@ -354,6 +393,21 @@ struct LinkSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    /// OBDeleven first, then strongest signal. CoreBluetooth delivers devices in
+    /// discovery order, which puts a weak or unrelated device at the top just
+    /// because it happened to advertise first.
+    private var sortedDevices: [OBDelevenTransport.Discovered] {
+        transport.devices.sorted { a, b in
+            if a.sortRank != b.sortRank { return a.sortRank < b.sortRank }
+            if a.rssi != b.rssi { return a.rssi > b.rssi }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+
+    private func signalText(_ rssi: Int) -> String {
+        rssi == -100 ? "—" : "\(rssi) dBm"
     }
 
     private var generationText: String {

@@ -4,12 +4,25 @@ struct OverviewView: View {
     @EnvironmentObject var transport: OBDelevenTransport
     @EnvironmentObject var service: LevelControlService
     @EnvironmentObject var demo: DemoModel
+    @Environment(\.scenePhase) private var scenePhase
 
     @AppStorage("phone.heightUpdates") private var autoRefresh = true
-    @State private var pendingVent: VentTarget?
+    @State private var confirmAction: ConfirmAction?
     @State private var showMore = false
 
-    private let ticker = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+    private enum ConfirmAction: Identifiable {
+        case slam
+        case vent(VentTarget)
+        case levelOff
+
+        var id: String {
+            switch self {
+            case .slam: return "slam"
+            case .vent(let target): return "vent-\(target.rawValue)"
+            case .levelOff: return "level-off"
+            }
+        }
+    }
 
     private let columns = [
         GridItem(.flexible(), spacing: 8),
@@ -22,23 +35,71 @@ struct OverviewView: View {
             heightsSection
             moreSection
         }
-        .onReceive(ticker) { _ in
-            guard autoRefresh, !demo.enabled, transport.ready, service.ecuOpen else { return }
-            Task { await service.readWheelHeightsSilently() }
-        }
-        .confirmationDialog(pendingVent.map { "\($0.title)?" } ?? "Lufta?",
-                            isPresented: Binding(get: { pendingVent != nil },
-                                                 set: { if !$0 { pendingVent = nil } }),
-                            titleVisibility: .visible) {
-            Button("Lufta nu", role: .destructive) {
-                if let target = pendingVent {
-                    Task { await service.vent(target) }
+        .task(id: "\(autoRefresh)-\(scenePhase == .active)") {
+            guard autoRefresh, scenePhase == .active else { return }
+            while !Task.isCancelled {
+                if !demo.enabled, transport.ready, service.ecuOpen, !service.busy {
+                    await service.readWheelHeightsSilently()
                 }
-                pendingVent = nil
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
-            Button("Avbryt", role: .cancel) { pendingVent = nil }
-        } message: {
-            Text("Bilen rör sig. Håll dig borta från hjulhusen och ha batteriladdaren inkopplad.")
+        }
+        .confirmationDialog(confirmTitle,
+                            isPresented: Binding(get: { confirmAction != nil },
+                                                 set: { if !$0 { confirmAction = nil } }),
+                            titleVisibility: .visible,
+                            presenting: confirmAction) { action in
+            switch action {
+            case .slam:
+                Button("Sänk", role: .destructive) { runSlam() }
+            case .vent(let target):
+                Button("Lufta nu", role: .destructive) {
+                    Task { await service.vent(target) }
+                    confirmAction = nil
+                }
+            case .levelOff:
+                Button("Stäng av", role: .destructive) {
+                    Task { await service.setLevelControl(false) }
+                    confirmAction = nil
+                }
+            }
+            Button("Avbryt", role: .cancel) { confirmAction = nil }
+        } message: { action in
+            Text(confirmMessage(action))
+        }
+    }
+
+    private var confirmTitle: String {
+        switch confirmAction {
+        case .slam: return "Sänk bilen?"
+        case .vent(let target): return "\(target.title)?"
+        case .levelOff: return "Stäng av nivåregleringen?"
+        case nil: return "Bekräfta"
+        }
+    }
+
+    private func confirmMessage(_ action: ConfirmAction) -> String {
+        switch action {
+        case .slam:
+            if service.normalBaseline == nil {
+                return "Ingen normalhöjd är sparad. Om bilen står på normalhöjd nu sparas den som referens. Nivåregleringen stängs av och bilen sänks. Kör inte medan den sänks."
+            }
+            return "Bilen rör sig. Nivåregleringen stängs av och bilen sänks. Håll dig borta från hjulhusen."
+        case .vent:
+            return "Bilen rör sig. Håll dig borta från hjulhusen och ha batteriladdaren inkopplad."
+        case .levelOff:
+            return "Nivåregleringen stängs av. Bilen ska inte köras förrän Normal har slagits på igen."
+        }
+    }
+
+    private func runSlam() {
+        confirmAction = nil
+        if demo.enabled {
+            demo.slam()
+        } else if service.normalBaseline == nil {
+            Task { await service.slamConfirmingNormalHeight() }
+        } else {
+            Task { await service.slam() }
         }
     }
 
@@ -55,7 +116,7 @@ struct OverviewView: View {
                                     subtitle: "Nivå av\nvent fram + bak",
                                     destructive: true,
                                     enabled: slamEnabled) {
-                        slam()
+                        confirmAction = .slam
                     }
                     BigActionButton(title: "Normal",
                                     subtitle: "Nivå på\nnormalhöjd",
@@ -84,12 +145,12 @@ struct OverviewView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
 
-                if !demo.enabled && !service.levelControlEnabled {
+                if !demo.enabled, transport.ready, let warning = levelWarning {
                     HairLine()
                     HStack(spacing: 7) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 11))
-                        Text("Nivåregleringen är av – tryck Normal innan du kör.")
+                        Text(warning)
                             .font(.system(size: 11, weight: .semibold))
                         Spacer(minLength: 0)
                     }
@@ -127,14 +188,22 @@ struct OverviewView: View {
     private var normalEnabled: Bool {
         if demo.enabled { return true }
         guard liveReady, !service.busy else { return false }
-        return service.hasRoutine(.levelOn)
+        return service.hasRoutine(.levelOn) && service.normalBaseline != nil
     }
 
-    private func slam() {
-        if demo.enabled {
-            demo.slam()
-        } else {
-            Task { await service.slam() }
+    private var levelWarning: String? {
+        if service.interruptedRoutine != nil {
+            return "Föregående rörelse avbröts – kontrollera bilen och kör Normal."
+        }
+        switch service.levelControlState {
+        case .on:
+            return nil
+        case .off:
+            return "Nivåregleringen är av – tryck Normal innan du kör."
+        case .unknown:
+            return service.normalBaseline == nil
+                ? "Nivåregleringens läge är okänt. Spara normalhöjd och tryck Normal innan du kör."
+                : "Nivåregleringens läge är okänt – tryck Normal innan du kör."
         }
     }
 
@@ -161,7 +230,8 @@ struct OverviewView: View {
                 ForEach(WheelSlot.allCases, id: \.self) { slot in
                     WheelCard(title: slot.title,
                               text: heightText(slot),
-                              unit: "mm")
+                              unit: "mm",
+                              stale: isStale(slot))
                 }
             }
 
@@ -217,16 +287,27 @@ struct OverviewView: View {
         return service.readings[index].value
     }
 
+    private func isStale(_ slot: WheelSlot) -> Bool {
+        guard !demo.enabled, liveValue(slot) != nil else { return false }
+        guard let last = service.lastGoodReadAt else { return true }
+        return Date().timeIntervalSince(last) > 12
+    }
+
     private var heightsCaption: String {
         if demo.enabled { return demo.showValues ? "Simulerade värden" : "Värden dolda" }
-        if !autoRefresh {
-            return service.readings.contains { $0.value != nil } ? "Manuell" : "Ej avlästa"
+        if let last = service.lastGoodReadAt,
+           Date().timeIntervalSince(last) <= 12,
+           service.readings.contains(where: { $0.value != nil }) {
+            return autoRefresh ? "Live" : "Manuell"
         }
-        return service.readings.contains { $0.value != nil } ? "Live" : "Ej avlästa"
+        if service.readings.contains(where: { $0.value != nil }) {
+            return "Föråldrat"
+        }
+        return autoRefresh ? "Ej avlästa" : "Manuell"
     }
 
     private var canRead: Bool {
-        !demo.enabled && transport.ready && !service.busy
+        !demo.enabled && liveReady && !service.busy
     }
 
     /// Saving the normal target sends reads to module 34, so it needs the same
@@ -263,7 +344,9 @@ struct OverviewView: View {
 
                     HairLine()
                     SwitchRow(title: "Nivåreglering",
-                              detail: levelOn ? "På" : "Av",
+                              detail: demo.enabled
+                                ? (demo.levelOn ? "På" : "Av")
+                                : service.levelControlDetail,
                               enabled: demo.enabled || liveReady,
                               isOn: Binding(get: { levelOn }, set: { setLevel($0) }))
 
@@ -342,14 +425,22 @@ struct OverviewView: View {
     private func setLevel(_ on: Bool) {
         if demo.enabled {
             demo.setLevel(on)
+        } else if on {
+            Task { await service.setLevelControl(true) }
         } else {
-            Task { await service.setLevelControl(on) }
+            // Turning level control off is safety-relevant: the car must not
+            // be driven afterwards until Normal has confirmed the height.
+            confirmAction = .levelOff
         }
     }
 
     private func ventEnabled(_ target: VentTarget) -> Bool {
-        guard !levelOn else { return false }
-        if demo.enabled { return demo.activeVent == nil }
+        if demo.enabled {
+            return !demo.levelOn && demo.activeVent == nil
+        }
+        // Venting lowers the car. Only allow it when level control is known to
+        // be off; "unknown" must never be treated as off.
+        guard service.levelControlState == .off else { return false }
         return liveReady && !service.busy && service.canVent(target)
     }
 
@@ -361,7 +452,7 @@ struct OverviewView: View {
         if demo.enabled {
             demo.vent(target)
         } else {
-            pendingVent = target
+            confirmAction = .vent(target)
         }
     }
 }

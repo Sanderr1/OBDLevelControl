@@ -320,19 +320,59 @@ struct AutoSettings: Codable {
 }
 
 struct HeightReading: Identifiable {
-    let id = UUID()
+    /// Stable across polls. A fresh UUID on every two-second read made SwiftUI
+    /// treat all four rows as new even when the car had not moved.
+    var id: String { String(format: "%04X", did) + "·" + name }
     let name: String
     let did: UInt16
     var value: Double?
     var raw: String
 }
 
+// MARK: - Level control state
+
+/// B30: level control is a command, not a readable ECU flag. The app only knows
+/// the state it commanded and got acknowledged in *this* session. After a
+/// restart, a crash or a watch session the real state is unknown, and claiming
+/// "På" would be exactly the assumption that makes someone drive with level
+/// control off.
+enum LevelControlState: String {
+    case on
+    case off
+    case unknown
+
+    var isOn: Bool { self == .on }
+}
+
+/// B30: marks a routine as running on disk. If the process dies mid-Slam or
+/// mid-Normal, the next launch can tell the user that the car may be half-way
+/// instead of looking like a clean start.
+enum RoutineJournal {
+    private static let key = "level.routine.active.v1"
+
+    static func begin(_ label: String) {
+        UserDefaults.standard.set(["label": label,
+                                   "at": Date().timeIntervalSince1970],
+                                  forKey: key)
+    }
+
+    static func end() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+
+    static func interruptedLabel() -> String? {
+        guard let stored = UserDefaults.standard.dictionary(forKey: key) else { return nil }
+        return stored["label"] as? String ?? "rörelse"
+    }
+}
+
 // MARK: - Service
 
+@MainActor
 final class LevelControlService: ObservableObject {
 
     @Published var profile: LevelProfile {
-        didSet { persist() }
+        didSet { schedulePersist() }
     }
     @Published var readings: [HeightReading] = []
     @Published var busy = false
@@ -349,10 +389,24 @@ final class LevelControlService: ObservableObject {
     }
     /// Progress of a running automatic id search, e.g. "0A31  (412/1024)".
     @Published var autoProgress = ""
-    /// The app's own belief about level control. The ECU is not read for this.
-    @Published var levelControlEnabled = true
+    /// B30: confirmed state of level control in this session. Only a successful
+    /// `03C8`/`03D4` or Normal may change this; app start is always unknown.
+    @Published private(set) var levelControlState: LevelControlState = .unknown
+    /// True while a level on/off request is on the wire, so the UI can disable
+    /// the switch instead of showing the desired value as if it were confirmed.
+    @Published private(set) var levelControlPending = false
     /// True once module 34 has actually answered a request, not just when BLE is up.
     @Published private(set) var ecuOpen = false
+    /// When all four wheels last answered. The phone uses this for a stale
+    /// warning exactly like the watch, instead of showing yesterday's numbers
+    /// under a "LIVE" badge.
+    @Published private(set) var lastGoodReadAt: Date?
+    /// Consecutive read passes that did not produce all four wheels.
+    @Published private(set) var readFailureStreak = 0
+    /// Set when a previous process died while a routine was running. Cleared
+    /// only after module 34 has been verified again.
+    @Published private(set) var interruptedRoutine: String?
+
     /// Which module-34-specific DIDs answered, e.g. "258F · 2B83 · 2B92".
     @Published private(set) var identityProof = ""
     /// Full identity probe result, shown in Diagnostik and copied with the log.
@@ -365,8 +419,33 @@ final class LevelControlService: ObservableObject {
     let transport: OBDelevenTransport
     let ecu: ECUConnection
 
+    /// Compatible read-only view for the existing UI. `true` only when the ECU
+    /// acknowledged level control on in this session.
+    var levelControlEnabled: Bool { levelControlState == .on }
+
+    var levelControlDetail: String {
+        switch levelControlState {
+        case .on:
+            return "På · bekräftad i denna session"
+        case .off:
+            return "Av · kör inte"
+        case .unknown:
+            if let last = lastLevelCommand {
+                return "Okänt · senast skickat \(last.on ? "på" : "av") \(Self.clockText(last.at))"
+            }
+            return "Okänt · tryck Normal innan körning"
+        }
+    }
+
     private let storeKey = "level.profile.v1"
     private let autoKey = "level.auto.v1"
+    private let levelCommandKey = "level.lastCommand.v2"
+    private struct StoredLevelCommand: Codable {
+        var on: Bool
+        var at: Date
+    }
+    private var lastLevelCommand: StoredLevelCommand?
+    private var persistTask: Task<Void, Never>?
     private var stopRequested = false
     /// The 2 s poll uses its own gate instead of `busy`. A silent read must
     /// never overlap a routine, but it also must not disable the buttons or
@@ -374,6 +453,9 @@ final class LevelControlService: ObservableObject {
     private var silentReadActive = false
     private var actionWaiting = false
     private var silentReadWaiters: [CheckedContinuation<Void, Never>] = []
+    /// True between the first and last routine of a multi-step sequence, so a
+    /// second tap cannot slip into the short pause and clear a requested stop.
+    private var sequenceActive = false
 
     init(transport: OBDelevenTransport) {
         self.transport = transport
@@ -391,11 +473,24 @@ final class LevelControlService: ObservableObject {
         } else {
             autoSettings = AutoSettings()
         }
+        if let data = UserDefaults.standard.data(forKey: levelCommandKey),
+           let saved = try? JSONDecoder().decode(StoredLevelCommand.self, from: data) {
+            lastLevelCommand = saved
+        }
         Self.migrate(&profile)
-        persist()
+        persistNow()
         readings = profile.channels.map {
             HeightReading(name: $0.name, did: $0.did, value: nil, raw: "–")
         }
+        if let interrupted = RoutineJournal.interruptedLabel() {
+            interruptedRoutine = interrupted
+            statusLine = "Föregående \(interrupted) avbröts – kontrollera bilen och kör Normal"
+        }
+    }
+
+    private static func clockText(_ date: Date) -> String {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
     }
 
     /// Older profiles stored channels without units, routines without roles and had no
@@ -561,7 +656,19 @@ final class LevelControlService: ObservableObject {
         }
     }
 
-    private func persist() {
+    /// Typing in the profile fields used to JSON-encode and write UserDefaults
+    /// on every keystroke. A short debounce keeps the UI responsive while still
+    /// saving well before the app can be suspended.
+    private func schedulePersist() {
+        persistTask?.cancel()
+        persistTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.persistNow()
+        }
+    }
+
+    private func persistNow() {
         guard let data = try? JSONEncoder().encode(profile) else { return }
         UserDefaults.standard.set(data, forKey: storeKey)
     }
@@ -595,6 +702,11 @@ final class LevelControlService: ObservableObject {
             self.identityProof = identity.proof
             self.identityLine = identity.summary
             if identity.ok {
+                if let interrupted = self.interruptedRoutine {
+                    self.transport.note("återhämtning: föregående \(interrupted) avbröts")
+                    self.interruptedRoutine = nil
+                    RoutineJournal.end()
+                }
                 self.statusLine = "Modul 34 öppen · " + identity.proof
             } else {
                 self.statusLine = String(format: "Fel ECU? Ingen modul-34-DID svarar på %03X→%03X",
@@ -619,6 +731,11 @@ final class LevelControlService: ObservableObject {
         ecuOpen = false
         identityProof = ""
         identityLine = ""
+        // Another controller (typically the watch) may have changed level
+        // control while this app was disconnected. Never keep claiming "På".
+        levelControlState = .unknown
+        lastGoodReadAt = nil
+        readFailureStreak = 0
         statusLine = "Adaptern frånkopplad"
         // Old heights under OFFLINE look like live data. Clear them so the next
         // session starts from "–" instead of yesterday's 414 mm.
@@ -1020,7 +1137,7 @@ final class LevelControlService: ObservableObject {
         var out: [Double?] = []
         for channel in profile.channels.prefix(4) {
             guard channel.did != 0,
-                  let data = try? await ecu.readDID(channel.did, timeout: 3) else {
+                  let data = try? await ecu.readDID(channel.did, timeout: 2) else {
                 out.append(nil)
                 continue
             }
@@ -1275,7 +1392,7 @@ final class LevelControlService: ObservableObject {
             silentReadActive = false
             resumeSilentWaiters()
         }
-        let result = await fetch(wheelChannels)
+        let result = await fetch(wheelChannels, timeout: 1.5)
         return result.failures.isEmpty
     }
 
@@ -1298,7 +1415,7 @@ final class LevelControlService: ObservableObject {
 
     /// Reads the selected channels and publishes the readings. Does not take the
     /// `busy` lock, so the caller decides whether it belongs to a sequence.
-    private func fetch(_ channels: [HeightChannel]) async -> FetchResult {
+    private func fetch(_ channels: [HeightChannel], timeout: TimeInterval = 2) async -> FetchResult {
         let wanted = Set(channels.map(\.id))
         var out: [HeightReading] = []
         var result = FetchResult()
@@ -1316,7 +1433,7 @@ final class LevelControlService: ObservableObject {
                 continue
             }
             do {
-                let data = try await self.ecu.readDID(channel.did, timeout: 2)
+                let data = try await self.ecu.readDID(channel.did, timeout: timeout)
                 let value = channel.decode(data)
                 out.append(HeightReading(name: channel.name,
                                          did: channel.did,
@@ -1343,7 +1460,22 @@ final class LevelControlService: ObservableObject {
                                              channel.name, channel.did, reason))
             }
         }
-        self.readings = out
+        // Publishing an identical array every two seconds forced SwiftUI to
+        // re-diff all rows. Only assign when something actually changed.
+        let changed = out.count != self.readings.count
+            || zip(out, self.readings).contains { new, old in
+                new.name != old.name || new.did != old.did
+                    || new.value != old.value || new.raw != old.raw
+            }
+        if changed { self.readings = out }
+
+        let wheels = Array(out.prefix(4))
+        if wheels.count == 4, wheels.allSatisfy({ $0.value != nil }) {
+            self.lastGoodReadAt = Date()
+            self.readFailureStreak = 0
+        } else {
+            self.readFailureStreak += 1
+        }
         return result
     }
 
@@ -1364,6 +1496,10 @@ final class LevelControlService: ObservableObject {
     }
 
     private func read(_ channels: [HeightChannel], label: String) async {
+        guard ecuOpen else {
+            statusLine = "Modul 34 är inte verifierad – kör Testa anslutning först"
+            return
+        }
         await run(label) {
             let result = await self.fetch(channels)
             self.report(result, label: label)
@@ -1460,11 +1596,55 @@ final class LevelControlService: ObservableObject {
         rebuildReadings()
     }
 
+    // MARK: Backup
+
+    /// A portable copy of the profile: name, CAN ids, channels and routine
+    /// mappings. No account, no cloud and no diagnostics. Pretty-printed so the
+    /// file can be inspected or edited by hand before it is imported again.
+    func profileBackupData() -> Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try? encoder.encode(profile)
+    }
+
+    /// Restores a profile exported by `profileBackupData`. A free Apple ID
+    /// profile expires after seven days; re-sideloading should not force the
+    /// user to rediscover every DID and routine.
+    @discardableResult
+    func importProfile(_ data: Data) -> String {
+        guard !busy else { return "Upptagen – försök igen när rörelsen är klar" }
+        guard let decoded = try? JSONDecoder().decode(LevelProfile.self, from: data) else {
+            statusLine = "Filen är inte en OBDLevel-profil"
+            return statusLine
+        }
+        guard decoded.txId != 0, decoded.rxId != 0,
+              decoded.channels.count >= 4 else {
+            statusLine = "Profilen saknar CAN-id eller hjulhöjdskanaler"
+            return statusLine
+        }
+
+        var restored = decoded
+        Self.migrate(&restored)
+        profile = restored
+        // The file may contain an old level-control belief; it says nothing
+        // about the car now. Start unknown and require a successful routine.
+        levelControlState = .unknown
+        levelControlPending = false
+        lastGoodReadAt = nil
+        readFailureStreak = 0
+        rebuildReadings()
+        persistNow()
+        statusLine = "Profilen importerad · kontrollera CAN-id och kanaler"
+        return statusLine
+    }
+
     func resetProfile() {
         var fresh = LevelProfile.blank
         fresh.heightSchema = 22
         profile = fresh
-        levelControlEnabled = true
+        levelControlState = .unknown
+        lastGoodReadAt = nil
+        readFailureStreak = 0
         rebuildReadings()
         statusLine = "Profilen är återställd"
     }
@@ -1484,12 +1664,35 @@ final class LevelControlService: ObservableObject {
             statusLine = "Modul 34 är inte verifierad – kör Testa anslutning eller Hitta CAN-id först"
             return false
         }
+        // Check the lock *before* touching stopRequested/canStop. A second tap
+        // during a sequence used to clear an already requested stop.
+        guard !busy, !actionWaiting, !sequenceActive else {
+            statusLine = "Upptagen – vänta tills rörelsen är klar"
+            return false
+        }
         lastAction = action
         stopRequested = false
         canStop = true
-        defer { canStop = false }
+        defer {
+            canStop = false
+            stopRequested = false
+        }
+        let ok = await execute(action)
+        if ok {
+            applyLevelState(for: action)
+        } else if action.role == .levelOn || action.role == .levelOff {
+            // The routine failed or timed out. The ECU does not expose a
+            // readable flag, so claiming the previous state would be a guess.
+            markLevelControl(.unknown)
+        }
+        return ok
+    }
+
+    /// Runs one routine. The caller already owns the ECU lock, either through
+    /// `runAction` or through `runSequence`.
+    private func execute(_ action: RoutineAction) async -> Bool {
         let seconds = Self.maxDuration(for: action.role)
-        return await run(action.name) {
+        return await run(action.name, journal: true) {
             let result = try await self.ecu.runRoutine(action.rid,
                                                        parameters: action.parameters,
                                                        maxSeconds: seconds,
@@ -1498,6 +1701,44 @@ final class LevelControlService: ObservableObject {
             }
             self.statusLine = "\(action.name): klar \(result.hex)"
         }
+    }
+
+    /// The ECU has no readable level-control flag, so the only honest source is
+    /// a successful routine in this session. Anything else becomes "unknown".
+    private func applyLevelState(for action: RoutineAction) {
+        switch action.role {
+        case .levelOn: markLevelControl(.on)
+        case .levelOff: markLevelControl(.off)
+        default: break
+        }
+    }
+
+    private func markLevelControl(_ state: LevelControlState) {
+        levelControlState = state
+        guard state != .unknown else { return }
+        let stored = StoredLevelCommand(on: state == .on, at: Date())
+        lastLevelCommand = stored
+        if let data = try? JSONEncoder().encode(stored) {
+            UserDefaults.standard.set(data, forKey: levelCommandKey)
+        }
+    }
+
+    /// Owns the ECU across a multi-routine sequence, including the pauses
+    /// between the individual routines.
+    private func runSequence(_ label: String, _ body: () async -> Void) async {
+        guard !busy, !actionWaiting, !sequenceActive else {
+            statusLine = "Upptagen: \(label)"
+            return
+        }
+        sequenceActive = true
+        stopRequested = false
+        canStop = true
+        defer {
+            sequenceActive = false
+            canStop = false
+            stopRequested = false
+        }
+        await body()
     }
 
     /// A level move physically takes tens of seconds, while switching a function on
@@ -1517,36 +1758,44 @@ final class LevelControlService: ObservableObject {
     /// Moves both axles on one press. `0x03DD` and `0x03E0` are whole-car level
     /// routines, so normally one call is enough. Sänk leaves self-levelling off, so
     /// `0x03C8` switches it back on afterwards. A profile without those two rows
-    /// falls back to the per-axle charge/bleed pair.
+    /// falls back to the per-axle charge/bleed pair. The whole sequence owns the
+    /// ECU, so a second tap cannot run between the two routines.
     func moveBoth(up: Bool) async {
         let role: ActionRole = up ? .raiseHigh : .lowerNormal
-        if let routine = action(for: role), routine.rid != 0 {
-            statusLine = up ? "Höjer till högläge…" : "Sänker till normalnivå…"
-            guard await runAction(routine) else { return }
-            if !up, let on = action(for: .levelOn), on.rid != 0 {
-                statusLine = "Nivåreglering på…"
-                guard await runAction(on) else { return }
+        let whole = action(for: role)
+        await runSequence(up ? "Höj bilen" : "Sänk bilen") {
+            if let routine = whole, routine.rid != 0 {
+                self.statusLine = up ? "Höjer till högläge…" : "Sänker till normalnivå…"
+                guard await self.execute(routine) else { return }
+                self.applyLevelState(for: routine)
+                if !up, let on = self.action(for: .levelOn), on.rid != 0 {
+                    self.statusLine = "Nivåreglering på…"
+                    guard await self.execute(on) else { return }
+                    self.applyLevelState(for: on)
+                }
+                self.statusLine = up ? "Höjt till högläge" : "Sänkt till normalnivå"
+                return
             }
-            statusLine = up ? "Höjt till högläge" : "Sänkt till normalnivå"
-            return
-        }
 
-        let roles: [ActionRole] = up ? [.raiseFront, .raiseRear] : [.lowerFront, .lowerRear]
-        let actions = roles.compactMap { action(for: $0) }.filter { $0.rid != 0 }
-        guard actions.count == 2 else {
-            statusLine = "\(up ? "Höj" : "Sänk") saknar mappad rutin (Inställningar → Funktionsmappning)"
-            return
+            let roles: [ActionRole] = up ? [.raiseFront, .raiseRear] : [.lowerFront, .lowerRear]
+            let actions = roles.compactMap { self.action(for: $0) }.filter { $0.rid != 0 }
+            guard actions.count == 2 else {
+                self.statusLine = "\(up ? "Höj" : "Sänk") saknar mappad rutin (Inställningar → Funktionsmappning)"
+                return
+            }
+            var finished = 0
+            for (index, action) in actions.enumerated() {
+                if self.stopRequested { break }
+                self.statusLine = "\(up ? "Höjer" : "Sänker") \(index == 0 ? "fram" : "bak")…"
+                guard await self.execute(action) else { break }
+                self.applyLevelState(for: action)
+                finished += 1
+                if index == 0 {
+                    try? await Task.sleep(nanoseconds: 600_000_000)
+                }
+            }
+            if finished == 2 { self.statusLine = "\(up ? "Höjt" : "Sänkt") båda axlarna" }
         }
-        stopRequested = false
-        var finished = 0
-        for (index, action) in actions.enumerated() {
-            if stopRequested { break }
-            statusLine = "\(up ? "Höjer" : "Sänker") \(index == 0 ? "fram" : "bak")…"
-            guard await runAction(action) else { break }
-            finished += 1
-            if index == 0 { try? await Task.sleep(nanoseconds: 600_000_000) }
-        }
-        if finished == 2 { statusLine = "\(up ? "Höjt" : "Sänkt") båda axlarna" }
     }
 
     /// One tap slam: switch self-levelling off, then bleed the front axle, then
@@ -1554,8 +1803,23 @@ final class LevelControlService: ObservableObject {
     /// sequential. `Stoppa` aborts the whole sequence; the car can always be
     /// raised again with Normal.
     func slam() async {
+        await slam(confirmNormalHeight: false)
+    }
+
+    /// Siri/watch path after the user explicitly confirmed that the car sits at
+    /// normal height. The first Slam may then save that height as the target;
+    /// a direct tap on a profile without a target gets a warning instead.
+    func slamConfirmingNormalHeight() async {
+        await slam(confirmNormalHeight: true)
+    }
+
+    private func slam(confirmNormalHeight: Bool) async {
         guard ecuOpen else {
             statusLine = "Modul 34 är inte verifierad – kör Testa anslutning eller Hitta CAN-id först"
+            return
+        }
+        guard normalBaseline != nil || confirmNormalHeight else {
+            statusLine = "Ingen normalhöjd sparad – spara normalhöjd eller bekräfta att bilen står på normalhöjd"
             return
         }
         guard let off = action(for: .levelOff), off.rid != 0,
@@ -1565,7 +1829,7 @@ final class LevelControlService: ObservableObject {
             return
         }
 
-        await run("Slam") {
+        await run("Slam", journal: true) {
             self.stopRequested = false
             self.canStop = true
             defer { self.canStop = false }
@@ -1575,18 +1839,38 @@ final class LevelControlService: ObservableObject {
             // mistaken for success just because one axle moved.
             let before = await self.heightSnapshot()
             self.transport.note("slam: före · " + self.summary(of: before))
+            if self.normalBaseline == nil {
+                self.transport.note("slam: användaren bekräftade normalhöjd")
+            }
             self.captureNormalBaselineForSlam(before)
+            guard self.normalBaseline != nil else {
+                // Without a target the car can be lowered but Normal cannot
+                // raise it back. Stop before touching level control.
+                self.statusLine = "Slam avbruten – kunde inte spara normalhöjd, läs höjderna igen"
+                self.transport.note("slam: avbruten, ingen normalhöjd kunde sparas")
+                return
+            }
             self.transport.note("slam: börjar · nivå av → vent fram → vent bak")
+            var phaseFailures = 0
 
             self.statusLine = "Slam 1/3 · nivåreglering av…"
             self.lastAction = off
-            _ = try await self.ecu.runRoutine(off.rid,
-                                               parameters: off.parameters,
-                                               maxSeconds: 20,
-                                               shouldStop: { self.stopRequested }) { msg in
-                self.statusLine = "Slam 1/3 · nivå av · \(msg)"
+            do {
+                _ = try await self.ecu.runRoutine(off.rid,
+                                                   parameters: off.parameters,
+                                                   maxSeconds: 20,
+                                                   shouldStop: { self.stopRequested }) { msg in
+                    self.statusLine = "Slam 1/3 · nivå av · \(msg)"
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // A timeout may still have switched level control off. Do not
+                // keep showing the previous "På" when the truth is unknown.
+                self.markLevelControl(.unknown)
+                throw error
             }
-            self.levelControlEnabled = false
+            self.markLevelControl(.off)
             self.transport.note("slam: nivåreglering av")
 
             try? await Task.sleep(nanoseconds: 400_000_000)
@@ -1606,6 +1890,7 @@ final class LevelControlService: ObservableObject {
                 // The module often keeps a bleed active for about a minute.
                 // Reaching the ceiling means "vented enough for this phase";
                 // any other failure is logged and the rear axle is still tried.
+                phaseFailures += 1
                 self.transport.note("slam: vent fram avbröts · " + ECUConnection.short(error))
             }
 
@@ -1623,12 +1908,14 @@ final class LevelControlService: ObservableObject {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                phaseFailures += 1
                 self.transport.note("slam: vent bak avbröts · " + ECUConnection.short(error))
             }
 
             let result = await self.fetch(self.fastChannels)
             self.report(result, label: "slam höjder")
-            self.statusLine = "Slam klar · " + self.heightSummary
+            let prefix = phaseFailures == 0 ? "Slam klar" : "Slam delvis klar (\(phaseFailures) steg nekades)"
+            self.statusLine = prefix + " · " + self.heightSummary
                 + (result.failures.isEmpty ? "" : " · \(result.failures.count) värden saknas")
             self.transport.note("slam klar: " + self.heightSummary)
         }
@@ -1654,12 +1941,16 @@ final class LevelControlService: ObservableObject {
             statusLine = "Modul 34 är inte verifierad – kör Testa anslutning eller Hitta CAN-id först"
             return
         }
+        guard normalBaseline != nil else {
+            statusLine = "Ingen normalhöjd sparad – tryck Spara normalhöjd först (bilen ska stå på normalhöjd)"
+            return
+        }
         guard let on = action(for: .levelOn), on.rid != 0 else {
             statusLine = "Normal saknar mappad rutin för nivåreglering på"
             return
         }
 
-        await run("Normal") {
+        await run("Normal", journal: true) {
             self.stopRequested = false
             self.canStop = true
             defer { self.canStop = false }
@@ -1683,11 +1974,11 @@ final class LevelControlService: ObservableObject {
                                                   shouldStop: { self.stopRequested }) { msg in
                     self.statusLine = "Normal 1/3 · nivå på · \(msg)"
                 }
-                self.levelControlEnabled = true
+                self.markLevelControl(.on)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                self.levelControlEnabled = false
+                self.markLevelControl(.unknown)
                 self.transport.note("normal: nivåreglering på nekades · "
                                     + ECUConnection.short(error))
                 self.statusLine = "Normal: kunde inte slå på nivåregleringen · "
@@ -1743,7 +2034,7 @@ final class LevelControlService: ObservableObject {
                                                           parameters: on.parameters,
                                                           maxSeconds: 20,
                                                           shouldStop: { self.stopRequested }) { _ in }
-                        self.levelControlEnabled = true
+                        self.markLevelControl(.on)
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
@@ -1777,7 +2068,6 @@ final class LevelControlService: ObservableObject {
                 self.statusLine = "Normal · nivåreglering på · " + self.heightSummary
                 self.transport.note("normal klar utan sparat mål: " + self.heightSummary)
             }
-            self.levelControlEnabled = true
         }
     }
 
@@ -1802,11 +2092,14 @@ final class LevelControlService: ObservableObject {
             statusLine = "Nivåreglering \(on ? "på" : "av"): RID saknas (Inställningar → Funktionsmappning)"
             return
         }
-        levelControlEnabled = on
-        let ok = await runAction(routine)
-        if !ok {
-            levelControlEnabled = !on
-            statusLine = "Nivåreglering: misslyckades, läget återställt"
+        guard !levelControlPending else { return }
+        levelControlPending = true
+        defer { levelControlPending = false }
+        // Do not show the desired value before the ECU has acknowledged it.
+        // `runAction` marks the state only after a successful `71` answer.
+        if !(await runAction(routine)) {
+            markLevelControl(.unknown)
+            statusLine = "Nivåreglering: misslyckades – läget är okänt, kontrollera innan körning"
         }
     }
 
@@ -1836,11 +2129,13 @@ final class LevelControlService: ObservableObject {
             statusLine = "Luftning: RID saknas för " + missing.joined(separator: ", ")
             return
         }
-        for routine in routines {
-            let ok = await runAction(routine)
-            if !ok { return }
+        await runSequence("Luftning") {
+            for routine in routines {
+                guard await self.execute(routine) else { return }
+                self.applyLevelState(for: routine)
+            }
+            self.statusLine = "Luftning klar (\(target.title.lowercased()))"
         }
-        statusLine = "Luftning klar (\(target.title.lowercased()))"
     }
 
     func reservoir(_ role: ActionRole) async {
@@ -1986,7 +2281,9 @@ final class LevelControlService: ObservableObject {
     // MARK: Plumbing
 
     @discardableResult
-    private func run(_ label: String, _ body: @escaping () async throws -> Void) async -> Bool {
+    private func run(_ label: String,
+                     journal: Bool = false,
+                     _ body: @escaping () async throws -> Void) async -> Bool {
         guard !busy, !actionWaiting else {
             statusLine = "upptagen: \(label)"
             return false
@@ -2006,8 +2303,12 @@ final class LevelControlService: ObservableObject {
             return false
         }
         busy = true
+        if journal { RoutineJournal.begin(label) }
         statusLine = label
-        defer { busy = false }
+        defer {
+            busy = false
+            if journal { RoutineJournal.end() }
+        }
         do {
             try await body()
             return true

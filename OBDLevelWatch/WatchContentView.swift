@@ -49,9 +49,14 @@ struct WatchContentView: View {
     }
 
     var body: some View {
-        ZStack {
-            palette.background.ignoresSafeArea()
-            layout
+        // One timeline for the whole screen. Three separate TimelineViews used
+        // to update the header, tiles and status line at slightly different
+        // instants, so the age could disagree with the stale marker.
+        TimelineView(.periodic(from: .now, by: 2)) { context in
+            ZStack {
+                palette.background.ignoresSafeArea()
+                layout(now: context.date)
+            }
         }
         .onAppear {
             session.start()
@@ -75,26 +80,7 @@ struct WatchContentView: View {
             session.connectNow()
         }
         .alert(item: $pendingMove) { move in
-            switch move {
-            case .slam:
-                return Alert(
-                    title: Text("Sänk bilen?"),
-                    message: Text("Nivåregleringen stängs av och bilen sänks. Kör inte medan den sänks."),
-                    primaryButton: .destructive(Text("SÄNK")) {
-                        Task { await session.slam() }
-                    },
-                    secondaryButton: .cancel(Text("Avbryt"))
-                )
-            case .normal:
-                return Alert(
-                    title: Text("Höj bilen?"),
-                    message: Text("Nivåregleringen sätts på och bilen höjs mot sparad normalhöjd."),
-                    primaryButton: .default(Text("HÖJ")) {
-                        Task { await session.normal() }
-                    },
-                    secondaryButton: .cancel(Text("Avbryt"))
-                )
-            }
+            alert(for: move)
         }
         .sheet(isPresented: $showSettings) {
             WatchSettingsView(appearance: appearanceBinding, remoteMode: $remoteMode)
@@ -104,18 +90,43 @@ struct WatchContentView: View {
         }
     }
 
+    private func alert(for move: Move) -> Alert {
+        switch move {
+        case .slam:
+            let needsBaseline = service.normalBaseline == nil
+            let message = needsBaseline
+                ? "Bilen måste stå på normalhöjd nu. Höjden sparas som referens för HÖJ. Nivåregleringen stängs av och bilen sänks. Kör inte medan den sänks."
+                : "Nivåregleringen stängs av och bilen sänks. Kör inte medan den sänks."
+            return Alert(
+                title: Text(needsBaseline ? "Spara normalhöjd och sänk?" : "Sänk bilen?"),
+                message: Text(message),
+                primaryButton: .destructive(Text("SÄNK")) {
+                    Task { await session.slam(confirmNormalHeight: needsBaseline) }
+                },
+                secondaryButton: .cancel(Text("Avbryt"))
+            )
+        case .normal:
+            return Alert(
+                title: Text("Höj bilen?"),
+                message: Text("Nivåregleringen sätts på och bilen höjs mot sparad normalhöjd. Kör inte förrän höjden är nådd."),
+                primaryButton: .default(Text("HÖJ")) {
+                    Task { await session.normal() }
+                },
+                secondaryButton: .cancel(Text("Avbryt"))
+            )
+        }
+    }
+
     // MARK: - Layout
 
-    private var layout: some View {
+    private func layout(now: Date) -> some View {
         VStack(spacing: 5) {
-            TimelineView(.periodic(from: .now, by: 2)) { context in
-                header(now: context.date)
-            }
+            header(now: now)
 
             TabView(selection: $page) {
-                heightsPage()
+                heightsPage(now: now)
                     .tag(0)
-                controlsPage()
+                controlsPage(now: now)
                     .tag(1)
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -131,7 +142,7 @@ struct WatchContentView: View {
     // MARK: - Header
 
     private func header(now: Date) -> some View {
-        let age = session.lastGoodRead.map { now.timeIntervalSince($0) }
+        let age = service.lastGoodReadAt.map { now.timeIntervalSince($0) }
         let color = statusColor(now: now)
 
         return HStack(spacing: 5) {
@@ -161,6 +172,7 @@ struct WatchContentView: View {
                         .background(palette.red, in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Stoppa rörelsen")
             } else {
                 Button {
                     showSettings = true
@@ -172,6 +184,7 @@ struct WatchContentView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Inställningar")
             }
         }
         .padding(.horizontal, 2)
@@ -186,8 +199,10 @@ struct WatchContentView: View {
         if !service.ecuOpen { return "ANSLUTER" }
         if service.busy { return "ARBETAR" }
         if !session.heightUpdates { return "MANUELL" }
-        guard let last = session.lastGoodRead else { return "VÄNTAR" }
-        if now.timeIntervalSince(last) > 8 { return "FÖRÅLDRAT" }
+        guard let last = service.lastGoodReadAt else { return "VÄNTAR" }
+        if service.readFailureStreak >= 3 || now.timeIntervalSince(last) > 8 {
+            return "FÖRÅLDRAT"
+        }
         return "LIVE"
     }
 
@@ -199,8 +214,10 @@ struct WatchContentView: View {
         if !service.ecuOpen { return palette.orange }
         if service.busy { return palette.blue }
         if !session.heightUpdates { return palette.blue }
-        guard let last = session.lastGoodRead else { return palette.yellow }
-        if now.timeIntervalSince(last) > 8 { return palette.orange }
+        guard let last = service.lastGoodReadAt else { return palette.yellow }
+        if service.readFailureStreak >= 3 || now.timeIntervalSince(last) > 8 {
+            return palette.orange
+        }
         return palette.green
     }
 
@@ -235,31 +252,29 @@ struct WatchContentView: View {
 
     // MARK: - Heights page
 
-    private func heightsPage() -> some View {
-        TimelineView(.periodic(from: .now, by: 2)) { context in
-            // Manual mode keeps the last values visible without flashing the
-            // orange stale warning every time the age passes eight seconds.
-            let stale = session.heightUpdates
-                && (session.lastGoodRead
-                    .map { context.date.timeIntervalSince($0) > 8 } ?? true)
+    private func heightsPage(now: Date) -> some View {
+        // Manual mode keeps the last values visible without flashing the orange
+        // stale warning every time the age passes eight seconds.
+        let stale = session.heightUpdates
+            && (service.lastGoodReadAt
+                .map { now.timeIntervalSince($0) > 8 } ?? true)
 
-            GeometryReader { geo in
-                let gap: CGFloat = 6
-                let row = max(0, (geo.size.height - gap) / 2)
+        return GeometryReader { geo in
+            let gap: CGFloat = 6
+            let row = max(0, (geo.size.height - gap) / 2)
 
-                VStack(spacing: gap) {
-                    HStack(spacing: gap) {
-                        heightTile(index: 0, stale: stale)
-                        heightTile(index: 1, stale: stale)
-                    }
-                    .frame(height: row)
-
-                    HStack(spacing: gap) {
-                        heightTile(index: 2, stale: stale)
-                        heightTile(index: 3, stale: stale)
-                    }
-                    .frame(height: row)
+            VStack(spacing: gap) {
+                HStack(spacing: gap) {
+                    heightTile(index: 0, stale: stale)
+                    heightTile(index: 1, stale: stale)
                 }
+                .frame(height: row)
+
+                HStack(spacing: gap) {
+                    heightTile(index: 2, stale: stale)
+                    heightTile(index: 3, stale: stale)
+                }
+                .frame(height: row)
             }
         }
     }
@@ -267,6 +282,8 @@ struct WatchContentView: View {
     private func heightTile(index: Int, stale: Bool) -> some View {
         let slot = WheelSlot.allCases[index]
         let value = index < service.readings.count ? service.readings[index].value : nil
+        let old = stale && value != nil
+        let text = value.map { String(format: "%.0f", $0) } ?? "–"
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 3) {
@@ -278,24 +295,27 @@ struct WatchContentView: View {
 
                 Spacer(minLength: 0)
 
-                if stale, value != nil {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 8, weight: .semibold))
+                if old {
+                    Text("GAMMAL")
+                        .font(.system(size: 7, weight: .bold))
+                        .tracking(0.3)
                         .foregroundStyle(palette.orange)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                 }
             }
 
             Spacer(minLength: 0)
 
             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value.map { String(format: "%.0f", $0) } ?? "–")
+                Text(text)
                     .font(.system(size: valueSize, weight: .semibold))
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.55)
                     .foregroundStyle(value == nil
                                      ? palette.tertiary
-                                     : (stale ? palette.orange : palette.text))
+                                     : (old ? palette.orange : palette.text))
 
                 Text("mm")
                     .font(.system(size: unitSize, weight: .medium))
@@ -311,13 +331,17 @@ struct WatchContentView: View {
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(palette.separator, lineWidth: 0.5)
+                .strokeBorder(old ? palette.orange.opacity(0.7) : palette.separator,
+                              lineWidth: old ? 1 : 0.5)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(slot.title)
+        .accessibilityValue("\(text) millimeter\(old ? ", gammalt värde" : "")")
     }
 
     // MARK: - Controls page
 
-    private func controlsPage() -> some View {
+    private func controlsPage(now: Date) -> some View {
         let canMove = transport.ready && service.ecuOpen && !service.busy
 
         return ScrollView {
@@ -331,7 +355,7 @@ struct WatchContentView: View {
                 } else {
                     HStack(spacing: 7) {
                         actionButton(title: "SÄNK",
-                                     subtitle: "Slam",
+                                     subtitle: service.normalBaseline == nil ? "Slam · normalhöjd?" : "Slam",
                                      icon: "arrow.down",
                                      tint: palette.red,
                                      enabled: canMove) {
@@ -342,7 +366,7 @@ struct WatchContentView: View {
                                      subtitle: "Normal",
                                      icon: "arrow.up",
                                      tint: palette.green,
-                                     enabled: canMove) {
+                                     enabled: canMove && service.normalBaseline != nil) {
                             pendingMove = .normal
                         }
                     }
@@ -354,15 +378,13 @@ struct WatchContentView: View {
                     disconnectButton
                 }
 
-                TimelineView(.periodic(from: .now, by: 2)) { context in
-                    Text(statusLine(now: context.date))
-                        .font(.system(size: 10, weight: .regular))
-                        .foregroundStyle(service.busy ? palette.text : palette.secondary)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.75)
-                        .frame(maxWidth: .infinity, minHeight: 22)
-                }
+                Text(statusLine(now: now))
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(service.busy ? palette.text : palette.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
+                    .frame(maxWidth: .infinity, minHeight: 22)
             }
             .padding(.horizontal, 1)
             .padding(.vertical, 1)
@@ -387,6 +409,7 @@ struct WatchContentView: View {
         .buttonStyle(.plain)
         .background(palette.blue,
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityLabel("Anslut adapter")
     }
 
     private var disconnectButton: some View {
@@ -411,6 +434,7 @@ struct WatchContentView: View {
                 .strokeBorder(palette.separator, lineWidth: 0.5)
         }
         .disabled(service.busy)
+        .accessibilityLabel("Koppla från adaptern")
     }
 
     private func handleOpenURL(_ url: URL) {
@@ -453,6 +477,7 @@ struct WatchContentView: View {
                               lineWidth: 0.5)
         }
         .disabled(!enabled)
+        .accessibilityLabel("\(title), \(subtitle)")
     }
 
     private var stopButton: some View {
@@ -472,11 +497,14 @@ struct WatchContentView: View {
         .buttonStyle(.plain)
         .background(palette.red,
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityLabel("Stoppa rörelsen")
     }
 
     private func levelRow(enabled: Bool) -> some View {
-        let on = service.levelControlEnabled
-        let tint: Color = on ? palette.green : palette.orange
+        let on = service.levelControlState == .on
+        let unknown = service.levelControlState == .unknown
+        let pending = session.levelSwitching || service.levelControlPending
+        let tint: Color = on ? palette.green : (unknown ? palette.yellow : palette.orange)
 
         return HStack(spacing: 8) {
             ZStack {
@@ -492,19 +520,29 @@ struct WatchContentView: View {
                 Text("Nivåreglering")
                     .font(.system(size: largeUI ? 13 : 12, weight: .semibold))
                     .foregroundStyle(palette.text)
-                Text(on ? "På" : "Av – kör inte")
+                Text(pending
+                     ? (on ? "Slår av…" : "Slår på…")
+                     : (on ? "På · bekräftad" : (unknown ? "Okänt – kör inte" : "Av – kör inte")))
                     .font(.system(size: largeUI ? 10.5 : 9.5, weight: .regular))
-                    .foregroundStyle(on ? palette.secondary : palette.orange)
+                    .foregroundStyle(on ? palette.secondary : tint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
 
             Spacer(minLength: 2)
 
-            Toggle("Nivåreglering", isOn: levelControlBinding)
-                .labelsHidden()
-                .tint(palette.green)
-                .scaleEffect(0.85)
-                .frame(width: 40)
-                .disabled(!enabled)
+            if pending {
+                ProgressView()
+                    .scaleEffect(0.6)
+                    .frame(width: 40)
+            } else {
+                Toggle("Nivåreglering", isOn: levelControlBinding)
+                    .labelsHidden()
+                    .tint(palette.green)
+                    .scaleEffect(0.85)
+                    .frame(width: 40)
+                    .disabled(!enabled)
+            }
         }
         .padding(.horizontal, 10)
         .frame(height: largeUI ? 56 : (remoteMode ? 50 : 46))
@@ -519,7 +557,7 @@ struct WatchContentView: View {
 
     private var levelControlBinding: Binding<Bool> {
         Binding(
-            get: { service.levelControlEnabled },
+            get: { service.levelControlState == .on },
             set: { on in
                 Task { await session.setLevelControl(on) }
             }
@@ -541,22 +579,38 @@ struct WatchContentView: View {
         if service.busy {
             return service.statusLine.isEmpty ? "Arbetar…" : service.statusLine
         }
+        if service.interruptedRoutine != nil {
+            return "Föregående rörelse avbröts – kontrollera bilen och kör Normal"
+        }
         if let error = session.lastError, !error.isEmpty {
             return error
         }
+
+        let levelProblem: String?
+        switch service.levelControlState {
+        case .on:
+            levelProblem = nil
+        case .off:
+            levelProblem = "Nivåregleringen är av – tryck Normal innan körning"
+        case .unknown:
+            levelProblem = "Nivåläget är okänt – tryck Normal innan körning"
+        }
+
         if let notice = session.notice, !notice.isEmpty {
+            if let levelProblem { return notice + " · " + levelProblem }
             return notice
         }
         if !session.heightUpdates {
-            return "Höjduppdatering av – tryck Läs höjder nu"
+            return "Höjduppdatering av – läs manuellt i Inställningar"
         }
-        if let last = session.lastGoodRead,
+        if let last = service.lastGoodReadAt,
            now.timeIntervalSince(last) > 8 {
             return "Ingen färsk läsning – öppna appen igen"
         }
         if service.normalBaseline == nil {
             return "Spara normalhöjd i Inställningar innan HÖJ"
         }
+        if let levelProblem { return levelProblem }
         return "Redo"
     }
 }

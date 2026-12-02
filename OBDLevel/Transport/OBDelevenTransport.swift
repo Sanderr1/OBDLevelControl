@@ -73,6 +73,12 @@ final class OBDelevenTransport: NSObject, ObservableObject {
     struct Discovered: Identifiable, Hashable {
         let id: UUID
         let name: String
+        var rssi: Int = -100
+
+        /// OBDeleven first, then the strongest signal. "unnamed" last.
+        var sortRank: Int {
+            name.localizedCaseInsensitiveContains("obdeleven") ? 0 : 1
+        }
     }
 
     enum Kind: Equatable { case proto, command, ioCtl, device(UInt8) }
@@ -114,6 +120,15 @@ final class OBDelevenTransport: NSObject, ObservableObject {
     private var central: CBCentralManager!
     private var known: [UUID: CBPeripheral] = [:]
     private var active: CBPeripheral?
+    /// A connect attempt has not produced a peripheral yet, so `disconnect()`
+    /// had nothing to cancel. This is the one CoreBluetooth is trying.
+    private var connecting: CBPeripheral?
+    private var connectTimeout: Task<Void, Never>?
+    /// The watch has no log screen. Appending and publishing every BLE byte
+    /// there re-rendered the whole watch UI several times per second. The
+    /// property is published so the phone's diagnostics switch reflects the
+    /// real state instead of a second copy that can drift.
+    @Published private(set) var logPublishingEnabled: Bool
     private var dataChar: CBCharacteristic?
     private var dataCharProps: CBCharacteristicProperties = []
 
@@ -196,6 +211,11 @@ final class OBDelevenTransport: NSObject, ObservableObject {
     }
 
     override init() {
+        #if os(watchOS)
+        logPublishingEnabled = false
+        #else
+        logPublishingEnabled = true
+        #endif
         super.init()
         if let raw = UserDefaults.standard.string(forKey: "link.form"),
            let form = WireForm(rawValue: raw) { wireForm = form; formInUse = form }
@@ -212,7 +232,9 @@ final class OBDelevenTransport: NSObject, ObservableObject {
             ui { self.statusText = text }
             return
         }
-        ui { self.devices.removeAll() }
+        // Starting a scan that is already running used to clear `devices` and
+        // lose the adapter the user was about to tap.
+        guard !central.isScanning else { return }
         central.scanForPeripherals(withServices: [Self.svcData, Self.svcCtrl],
                                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         ui { self.statusText = "scanning" }
@@ -220,15 +242,60 @@ final class OBDelevenTransport: NSObject, ObservableObject {
 
     func stopScan() { central.stopScan() }
 
+    /// Explicit user action. A normal rescan keeps the list.
+    func clearDevices() {
+        known.removeAll()
+        ui { self.devices.removeAll() }
+    }
+
     func connect(_ id: UUID) {
         guard let p = known[id] else { return }
         central.stopScan()
+        connecting = p
         ui { self.statusText = "connecting" }
         central.connect(p, options: nil)
+        connectTimeout?.cancel()
+        connectTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if self.connecting?.identifier == p.identifier {
+                self.central.cancelPeripheralConnection(p)
+                self.connecting = nil
+                self.statusText = "connect timeout"
+                self.resetConnectionState()
+            }
+        }
     }
 
     func disconnect() {
-        if let p = active { central.cancelPeripheralConnection(p) }
+        connectTimeout?.cancel()
+        connectTimeout = nil
+        if let p = connecting {
+            connecting = nil
+            central.cancelPeripheralConnection(p)
+        }
+        if let p = active {
+            active = nil
+            central.cancelPeripheralConnection(p)
+        }
+        central.stopScan()
+        resetConnectionState()
+    }
+
+    /// The full log is always collected for export; publishing it to SwiftUI
+    /// is opt-in. The watch keeps it off permanently.
+    func setLogPublishing(_ enabled: Bool) {
+        guard logPublishingEnabled != enabled else { return }
+        logPublishingEnabled = enabled
+        if enabled { scheduleLogFlush() }
+    }
+
+    func refreshLogSnapshot() {
+        let snapshot: (lines: [String], total: Int) = sync {
+            (Array(logLines.suffix(400)), logLines.count)
+        }
+        log = snapshot.lines
+        logTotal = snapshot.total
     }
 
     func note(_ line: String) {
@@ -237,6 +304,7 @@ final class OBDelevenTransport: NSObject, ObservableObject {
             logLines.append(stamped)
             if logLines.count > 2500 { logLines.removeFirst(logLines.count - 2500) }
         }
+        guard logPublishingEnabled else { return }
         scheduleLogFlush()
     }
 
@@ -900,6 +968,18 @@ extension OBDelevenTransport: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         let text = "bluetooth state \(central.state.rawValue)"
         ui { self.statusText = text }
+        guard central.state != .poweredOn else { return }
+        // Bluetooth went away. Drop every assumption so the UI cannot keep
+        // showing a connection that no longer exists.
+        connectTimeout?.cancel()
+        connectTimeout = nil
+        connecting = nil
+        active = nil
+        resetConnectionState()
+        ui {
+            self.devices.removeAll()
+            self.connectedName = ""
+        }
     }
 
     func centralManager(_ central: CBCentralManager,
@@ -907,14 +987,21 @@ extension OBDelevenTransport: CBCentralManagerDelegate {
                         advertisementData: [String: Any],
                         rssi RSSI: NSNumber) {
         known[peripheral.identifier] = peripheral
-        guard !devices.contains(where: { $0.id == peripheral.identifier }) else { return }
+        if let index = devices.firstIndex(where: { $0.id == peripheral.identifier }) {
+            devices[index].rssi = RSSI.intValue
+            return
+        }
         let name = peripheral.name
             ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
             ?? "unnamed"
-        devices.append(Discovered(id: peripheral.identifier, name: name))
+        devices.append(Discovered(id: peripheral.identifier, name: name,
+                                  rssi: RSSI.intValue))
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        connectTimeout?.cancel()
+        connectTimeout = nil
+        connecting = nil
         active = peripheral
         let name = peripheral.name ?? "adapter"
         ui {
@@ -928,6 +1015,9 @@ extension OBDelevenTransport: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager,
                         didFailToConnect peripheral: CBPeripheral,
                         error: Error?) {
+        connectTimeout?.cancel()
+        connectTimeout = nil
+        connecting = nil
         let text = "connect failed: \(error?.localizedDescription ?? "unknown")"
         ui { self.statusText = text }
         resetConnectionState()
@@ -936,6 +1026,9 @@ extension OBDelevenTransport: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager,
                         didDisconnectPeripheral peripheral: CBPeripheral,
                         error: Error?) {
+        connectTimeout?.cancel()
+        connectTimeout = nil
+        connecting = nil
         ui { self.statusText = "disconnected" }
         active = nil
         resetConnectionState()

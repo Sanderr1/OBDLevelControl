@@ -1,11 +1,18 @@
 import SwiftUI
 
 @main
+@MainActor
 struct OBDLevelApp: App {
     @StateObject private var transport: OBDelevenTransport
     @StateObject private var service: LevelControlService
     @StateObject private var demo: DemoModel
     @StateObject private var siri: SiriCoordinator
+
+    @AppStorage("app.appearance") private var appearanceRaw = AppAppearance.dark.rawValue
+
+    private var appearance: AppAppearance {
+        AppAppearance(rawValue: appearanceRaw) ?? .dark
+    }
 
     init() {
         let t = OBDelevenTransport()
@@ -26,6 +33,7 @@ struct OBDLevelApp: App {
                 .environmentObject(service)
                 .environmentObject(demo)
                 .environmentObject(siri)
+                .preferredColorScheme(appearance.colorScheme)
         }
     }
 }

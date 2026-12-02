@@ -1,4 +1,6 @@
+import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject var transport: OBDelevenTransport
@@ -14,12 +16,19 @@ struct SettingsView: View {
     @State private var confirmReset = false
     @State private var testRole: ActionRole = .raiseFront
     @State private var testActionID: UUID?
+    @State private var showImporter = false
+    @State private var showExporter = false
+    @State private var exportDocument = ProfileBackupDocument()
+    @State private var showMessage = false
+    @State private var message = ""
     @AppStorage("phone.heightUpdates") private var heightUpdates = true
+    @AppStorage("app.appearance") private var appearanceRaw = AppAppearance.dark.rawValue
 
     var body: some View {
         VStack(spacing: 18) {
             vehicleSection
             displaySection
+            appearanceSection
             connectionSection
             autoSection
             mappingSection
@@ -28,7 +37,29 @@ struct SettingsView: View {
             identifySection
             scanSection
             demoSection
+            backupSection
             resetSection
+        }
+        .fileExporter(isPresented: $showExporter,
+                      document: exportDocument,
+                      contentType: .json,
+                      defaultFilename: "OBDLevel-profil") { result in
+            switch result {
+            case .success:
+                show("Profilen exporterad")
+            case .failure(let error):
+                show("Kunde inte exportera: \(error.localizedDescription)")
+            }
+        }
+        .fileImporter(isPresented: $showImporter,
+                      allowedContentTypes: [.json],
+                      allowsMultipleSelection: false) { result in
+            importResult(result)
+        }
+        .alert("Profil", isPresented: $showMessage) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(message)
         }
         .confirmationDialog("Återställ profilen?",
                             isPresented: $confirmReset,
@@ -89,6 +120,30 @@ struct SettingsView: View {
                 SwitchRow(title: "Uppdatera höjder automatiskt",
                           detail: "Läser de fyra hjulhöjderna var 2 s i bakgrunden utan att låsa appen. Av: använd Läs nu.",
                           isOn: $heightUpdates)
+            }
+        }
+    }
+
+    // MARK: Appearance
+
+    private var appearanceSection: some View {
+        VStack(spacing: 10) {
+            SectionHeading(title: "Utseende", trailing: nil)
+            Card {
+                Picker("Tema", selection: $appearanceRaw) {
+                    ForEach(AppAppearance.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(11)
+
+                Text("Mörk är standard. Ljus och System finns för bättre läsbarhet i dagsljus; System följer iOS.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Palette.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 13)
+                    .padding(.bottom, 11)
             }
         }
     }
@@ -674,6 +729,66 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: Profile backup
+
+    /// A free Apple ID development profile expires after seven days. Losing the
+    /// app also loses UserDefaults; this JSON file restores the CAN pair,
+    /// channels, routines and normal-height baseline without a cloud account.
+    private var backupSection: some View {
+        VStack(spacing: 10) {
+            SectionHeading(title: "Profil & backup", trailing: nil)
+            Card {
+                Text("Spara eller återläs profilens CAN-id, kanaler, rutiner och normalhöjd som en JSON-fil. Ingen data lämnar enheten.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Palette.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 13)
+                    .padding(.top, 11)
+                    .padding(.bottom, 4)
+
+                HStack(spacing: 8) {
+                    ActionButton(title: "Exportera profil", enabled: !service.busy) {
+                        exportProfile()
+                    }
+                    ActionButton(title: "Importera profil", enabled: !service.busy) {
+                        showImporter = true
+                    }
+                }
+                .padding(11)
+            }
+        }
+    }
+
+    private func exportProfile() {
+        guard let data = service.profileBackupData() else {
+            show("Kunde inte läsa profilen")
+            return
+        }
+        exportDocument = ProfileBackupDocument(data: data)
+        showExporter = true
+    }
+
+    private func importResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            show("Kunde inte öppna filen: \(error.localizedDescription)")
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else {
+                show("Kunde inte läsa filen")
+                return
+            }
+            show(service.importProfile(data))
+        }
+    }
+
+    private func show(_ text: String) {
+        message = text
+        showMessage = true
+    }
+
     // MARK: Reset
 
     private var resetSection: some View {
@@ -688,5 +803,28 @@ struct SettingsView: View {
                 .padding(11)
             }
         }
+    }
+}
+
+/// `fileExporter` needs a concrete document even before the user taps export.
+/// The default is empty and is replaced immediately before presentation.
+struct ProfileBackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+
+    var data: Data
+
+    init(data: Data = Data()) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let contents = configuration.file.regularFileContents else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        data = contents
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

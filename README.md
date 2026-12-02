@@ -54,8 +54,11 @@ with jadx. Nothing here is guessed.
 | One-tap **Normal** | implemented — `03C8` level on, watch live heights, `03CE`/`03CF` axle charge if a corner is still low |
 | Normal-height target | captured at Slam start; can be saved/updated from the overview |
 | Live wheel heights | `2B8E`–`2B91`, 1 byte × 2.1 mm, refreshed every 2 s |
-| Apple Watch app (B29) | standalone watchOS app: large iOS-style UI, heights page, controls page, ClockKit launcher complication, auto-connect settings, optional silent height polling, level toggle |
-| Siri shortcuts (B29) | "Sänk bilen" opens the app, verifies module 34 and asks before Slam; "Sätt på nivåregleringen" verifies and sends level-on |
+| Apple Watch app (B30) | standalone watchOS app: large iOS-style UI, heights page, controls page, ClockKit launcher complication, tri-state level control, baseline-aware Slam/Normal, persistent diagnostics, adaptive polling |
+| Siri shortcuts (B30) | "Sänk bilen" opens the app, verifies module 34 and asks before Slam; "Sätt på nivåregleringen" verifies and sends level-on; queued commands expire after 90 s |
+| Safety guards (B30) | level control is confirmed only in-session, the first Slam requires a normal-height baseline, `0x03` is a failed routine, interrupted routines are journalled and blocked until module 34 is verified again |
+| Profile backup (B30) | JSON export/import of CAN ids, channels, routines and normal-height baseline; no account or cloud |
+| Diagnostics export (B30) | full retained log with optional identifier redaction; log publishing to the UI can be switched off |
 | Fault codes (module 34) | read-only `19 02 FF` in Diagnostik |
 | Identify a routine by measuring (`Mät & mappa`) | works — runs 8 s, measures the corners, assigns the role |
 | Security access (`27 01`/`27 02`) | implemented, key algorithm must be supplied |
@@ -778,10 +781,11 @@ Every read pass also writes one line with all channels:
 18:30:06.220 läser höjder: Vänster fram 258F=412.0mm · Höger fram 2590=410.5mm · … · Batterispänning 0000=✗ NRC 0x31 requestOutOfRange
 ```
 
-**Kopiera allt** / **Dela** in Diagnostik exports the full retained log (2500 lines) with a header:
+**Kopiera allt** / **Dela** in Diagnostik exports the full retained log (2500 lines) with a header.
+B30 redacts the adapter UUID and link details by default; the switch is in the same section.
 
 ```
-OBDLevel B29 · iOS
+OBDLevel B30 · iOS
 tid: 2026-11-26 18:30:06
 adapter: OBDeleven · gen 3
 länk: FFE1 writeNoResp+notify · ramad · med kvittens
@@ -830,10 +834,12 @@ both the phone app and the watch app:
 Payload/OBDLevel.app/Watch/OBDLevelWatch.app
 ```
 
-The same step checks both `CFBundleVersion` values are `29`, that the watch app has the ClockKit
+The same step checks both `CFBundleVersion` values are `30`, that the watch app has the ClockKit
 principal class and four graphic families, that `NSUserActivityTypes` contains
-`com.dot.obdlevel.connect`, that there is **no** `PlugIns` extension, and that the App Intents key
-and complication class are present in the compiled binaries.
+`com.dot.obdlevel.connect`, that there is **no** `PlugIns` extension, that both bundles contain
+`PrivacyInfo.xcprivacy` and declare `ITSAppUsesNonExemptEncryption = NO`, and that the App Intents
+key and complication class are present in the compiled binaries. A separate step runs
+`OBDLevelTests` on an iPhone simulator; the test log is uploaded even when the step fails.
 
 Download the `OBDLevel-ipa` artifact from the run. On Windows, install it with
 [WatchBridge](https://github.com/AdminZachary/WatchBridge/releases/latest) 0.1.8 or newer, **not**
@@ -856,7 +862,7 @@ WatchBridge steps:
    Utvecklarläge**, turn it on, restart and confirm. Return to WatchBridge and click **Check again**.
 4. Sign in with the Apple ID, choose the unsigned IPA, and start signing/installing.
 5. Open **Level** on the Watch. If it is missing, verify that the IPA contains
-   `Watch/OBDLevelWatch.app` and that WatchBridge reported the watch step as successful. The B29
+   `Watch/OBDLevelWatch.app` and that WatchBridge reported the watch step as successful. The B30
    `Level` complication is a ClockKit data source inside the watch app itself, so there is **no**
    `PlugIns` folder to look for. Add it from a watch-face complication slot.
 
@@ -884,7 +890,7 @@ ID to `com.dot.obdlevel.watchkitapp`, add `OBDLevelWatch/` plus `OBDLevel/Transp
 `OBDLevelWatch/LevelComplication.swift` and it compiles into the watch app. Do **not** add a
 WidgetKit extension: WatchBridge rewrites `CFBundleIdentifier` but not `WKAppBundleIdentifier`, so
 the nested extension is unreliable with a free profile. The old `OBDLevelWatchWidgets/` source is
-kept for a paid-account/Xcode build but is not part of the B29 target.
+kept for a paid-account/Xcode build but is not part of the B30 target.
 
 ### Entitlements / permissions
 
@@ -895,9 +901,10 @@ Watch stops its 2 s polling when the app dims. No background modes are declared.
 
 ## 13. Using the app
 
-The interface follows the dark mockup `obd-height-controller.html`: Swedish labels, four tabs,
-big wheel-height cards, one card per control group. It is a real tool, not the demo — every button
-either talks to the adapter or, in demo mode, to a local simulation.
+The interface follows the mockup `obd-height-controller.html`: Swedish labels, four tabs,
+big wheel-height cards, one card per control group. Dark is the default theme; **Inställningar →
+Utseende** adds light and system. It is a real tool, not the demo — every button either talks to the
+adapter or, in demo mode, to a local simulation.
 
 **Header**
 - Car name, vehicle line and status badge: `DEMO`, `LIVE` or `OFFLINE`.
@@ -908,7 +915,10 @@ either talks to the adapter or, in demo mode, to a local simulation.
 - **"Siri, sänk bilen med Level"** opens the app, scans/connects, verifies module 34 and then shows
   a confirmation. Nothing moves until you tap **Sänk**. The banner reports each step and the result.
 - **"Siri, sätt på nivåregleringen med Level"** opens the app, verifies module 34 and sends the
-  level-on routine directly. It does not slam or vent anything.
+  level-on routine directly. It does not slam or vent anything. If the link is not ready yet, the
+  request retries every 6 s while the command is still valid.
+- A queued Siri command expires after 90 s and is only cleared after it is consumed or cancelled.
+  A stale "sänk" from ten minutes ago can therefore not fire when you next open the app.
 - These are App Shortcuts, so the phrases must include the app name. If Siri does not suggest them
   yet, open the app once, or run the shortcut from the Shortcuts app; iOS indexes App Shortcuts in
   the background.
@@ -923,23 +933,29 @@ either talks to the adapter or, in demo mode, to a local simulation.
   automatically at the start of every Slam (but an existing target is kept if the car is already
   clearly lower, so a second Slam cannot make "normal" mean "slammed").
 - **Slam / Normal** — the two primary controls, one tap each.
-  - **Slam** captures the normal target, turns self-levelling off (`31 01 03D4 04 00 00`), then
-    bleeds the front axle (`03CB`) and finally the rear axle (`03CC`). Only one basic setting may
-    run at a time, so the steps are sequential. `Stoppa` aborts the whole sequence.
-  - **Normal** first sends `31 01 03C8 04 00 00` (self-levelling on), then watches the live heights
-    for up to 45 s. If a corner is still more than 10 mm under the saved target, it runs that
-    axle's charge (`03CE`/`03CF`), sends `03C8` again, and watches another 20 s. It reports
-    `normalhöjd nådd` only when all four corners are within tolerance, otherwise `INTE klar` with
-    the corners that are still off. This is why the result is not a false "done" after six seconds.
-  - The same card gets a `Stoppa` button while anything is running, which sends `31 02` instead of
+  - **Slam** turns self-levelling off (`31 01 03D4 04 00 00`), then bleeds the front axle (`03CB`)
+    and finally the rear axle (`03CC`). Only one basic setting may run at a time, so the steps are
+    sequential. `Stoppa` aborts the whole sequence. The first Slam asks for explicit confirmation
+    that the car is at normal height and saves that as the target. If a vent phase returns `0x03`,
+    the result is reported as a partial failure, not success.
+  - **Normal** is disabled until a target exists. It first sends `31 01 03C8 04 00 00`
+    (self-levelling on), then watches the live heights for up to 45 s. If a corner is still more than
+    10 mm under the saved target, it runs that axle's charge (`03CE`/`03CF`), sends `03C8` again,
+    and watches another 20 s. It reports `normalhöjd nådd` only when all four corners are within
+    tolerance, otherwise `INTE klar` with the corners that are still off. This is why the result is
+    not a false "done" after six seconds.
+  - Every `31 01` is preceded immediately by `10 03`; the app refuses to run a routine without it.
+    The same card gets a `Stoppa` button while anything is running, which sends `31 02` instead of
     waiting out the routine.
 - Both buttons, the per-axle buttons, venting and the level-control switch are disabled unless the
   adapter is connected **and** module 34 has passed the identity check. The heading says `Offline`
-  instead of `Live` when they cannot work.
+  instead of `Live` when they cannot work. `Normal` also needs a saved baseline.
 - The folded *Fler kontroller* card still has per-axle `Höj` / `Sänk` (`03CE`/`03CB`/`03CF`/`03CC`)
   and the reservoir routines.
 - *Nivåreglering* is a switch. It sends the routine mapped to `Nivåreglering av` / `på` and keeps
-  the app's own state, because the ECU does not expose a readable flag.
+  the app's own state, because the ECU does not expose a readable flag. B30 shows `Okänt – kör inte`
+  after startup or disconnect until a routine succeeds in this session; only then is `På` treated
+  as confirmed.
 - *Vent fram*, *Vent bak*, *Vent båda* are only enabled while level control is off — same
   interlock as VCDS/OBDeleven. *Vent båda* runs front, then rear, sequentially.
 - Live venting asks for confirmation first. The car moves.
@@ -960,10 +976,14 @@ either talks to the adapter or, in demo mode, to a local simulation.
 - Every channel with decoded value, DID and raw response bytes — use this to verify scaling.
 - `Testa anslutning` runs protocol → generation → CAN ids → `10 03` → `3E 00` and reports where
   it stopped.
-- Hex console for arbitrary UDS requests, and the frame log.
+- Hex console for arbitrary UDS requests, and the frame log. **Publicera loggen live** can be
+  switched off to save battery; the retained log is still exported.
+- **Kopiera allt** / **Dela** exports the full log. **Dölj identifierare i export** (on by default)
+  replaces the adapter UUID and link details with `dold`/`<uuid>`.
 
 **Inställningar**
 - Car name and vehicle line.
+- **Utseende** — `Mörk`, `Ljus` or `System`.
 - TX/RX CAN ids as hex fields, plus a shortcut to the adapter sheet.
 - *Autokonfigurering*: DID range, RID range, *Hitta värden*, *Hitta rutiner*, *Allt automatiskt*,
   *Kända DID*, *Kör vid anslutning*, and *Skriv över befintliga DID*.
@@ -977,54 +997,71 @@ either talks to the adapter or, in demo mode, to a local simulation.
   runs the routine for 8 s, stops it, waits 0,8 s, reads again and reports the movement per corner.
   If the right axle moved ≥5 mm in the right direction the role is assigned automatically —
   e.g. `Höj fram → RID 0A41. Vänster fram +27 mm · Höger fram +26 mm · Vänster bak +1 mm …`.
+- **Profil & backup** — export/import the profile as JSON. The file contains the CAN pair, channel
+  definitions, routine mappings and normal-height baseline, so a re-sideload with a free Apple ID
+  does not require rediscovering everything.
 - DID scanner (`F180`, count 32) and routine scanner (`31 03`, start/count).
 - Demo mode and reset.
 
-### Watch app (B29)
+### Watch app (B30)
 
 The watch app is standalone: it talks directly to the OBDeleven adapter and does not need the phone
 app running. It is embedded in the same IPA and installed by WatchBridge.
 
 - **Large iOS look:** flat black/white surfaces, SF Pro, system blue/green/red and no glass or neon
-  gradients. B29 raises the height values to 36 pt, the labels to 10.5 pt and the action buttons to
-  78 pt by default. **Inställningar → Visning → Stora rutor** switches back to the compact layout.
+  gradients. B30 keeps the 36 pt height values, 10.5 pt labels and 78 pt actions by default.
+  **Inställningar → Visning → Stora rutor** switches back to the compact layout.
   **Utseende** switches between `Mörk` (default) and `Ljus`.
 - **Page 1 — Höjder:** four live heights only (`2B8E`–`2B91`). The watch does not read battery,
-  pressure or hidden extras. Swipe left for controls, swipe right to return.
+  pressure or hidden extras. Swipe left for controls, swipe right to return. A tile whose value is
+  older than 8 s is labelled `GAMMAL` and turns orange; it is never presented as live.
 - **Page 2 — Kontroll:** `SÄNK` (Slam) and `HÖJ` (Normal), plus a `Nivåreglering` toggle. The toggle
-  sends `03D4`/`03C8` directly and reflects the app's own belief; the ECU has no readable flag.
-  While a move runs, `SÄNK`/`HÖJ` are replaced by `STOPPA`. A `Koppla från` button below the level
-  row releases the adapter without opening settings.
+  sends `03D4`/`03C8` directly, but the ECU has no readable flag: B30 shows `Okänt – kör inte`
+  after launch or disconnect until a routine succeeds in this session, then `På · bekräftad` or
+  `Av – kör inte`. While a move runs, `SÄNK`/`HÖJ` are replaced by `STOPPA`. A `Koppla från` button
+  below the level row releases the adapter without opening settings.
+- **Baseline before the first HÖJ:** Normal is disabled until a normal-height target exists. A first
+  `SÄNK` asks explicitly that the car is at normal height and saves that as the target; a second
+  Slam keeps the existing target unless the car is within 12 mm of it. After suspension work, use
+  `Inställningar → Spara normalhöjd`.
+- **Interrupted routine:** a routine is journalled on disk. If the watch or app dies mid-Slam or
+  mid-Normal, the next launch warns that the previous move did not finish and blocks trust until
+  module 34 has been verified again. The watch also keeps a persistent event log (last read, failed
+  attempts, level state, recent events) under **Inställningar → Diagnostik**; it can be cleared.
 - **Watch-face complication:** add the `Level` complication (graphic circular, corner, rectangular
-  or extra large) to a watch face. B29 implements it as a ClockKit data source **inside** the watch
+  or extra large) to a watch face. B30 implements it as a ClockKit data source **inside** the watch
   app, so there is no `PlugIns` WidgetKit extension. It is a launcher, not a live gauge: tapping it
   opens the watch app and runs an explicit connect, even when `Auto-anslut` is off or the app was
   disconnected. The complication never touches BLE in the background.
 - **Inställningar** (gear icon, or the `Anslut` button when offline):
   - `Auto-anslut` — scan and connect as soon as the app opens. Off means you tap `Anslut` yourself.
   - `Kom ihåg adapter` — prefer the adapter used last time if several are in range.
-  - `Uppdatera höjder` — the 2 s poll. Off leaves the last values on screen but marks them `MANUELL`
-    and sends no `22` requests; `Läs höjder nu` still performs one manual read.
+  - `Uppdatera höjder` — the automatic poll. Off leaves the last values on screen but marks them
+    `MANUELL` and sends no `22` requests; `Läs höjder nu` still performs one manual read. B30 backs
+    the poll off from 2 s to 4 s and then 8 s after repeated failures.
   - `Anslut` / `Koppla från` — connect now, or release the adapter so the phone can use it.
     `Koppla från` pauses auto-connect until you tap `Anslut` again or open the app from its
     complication. The pause is saved, so a suspended or relaunched watch app stays disconnected.
+    B30 also releases BLE about 20 s after the app becomes inactive when no routine is running.
   - `Öppna Kontroll först` — remote mode: starts on page 2 and makes the action buttons taller.
   - `Haptik` — success/failure taps after Slam, Normal, level switch and saved normal height.
   - `Spara normalhöjd` — capture the current four heights as the Normal target.
 - Header (both pages): `LIVE` (green, ≤8 s), `FÖRÅLDRAT` (orange, older than 8 s), `VÄNTAR` (no
   complete read yet), `SÖKER`, `MANUELL` (updates off), `FRÅNKOPPLAD`, `ANSLUTER`, `ARBETAR` or
-  `OFFLINE`, plus the age of the last complete read. Stale values are orange with a warning triangle
+  `OFFLINE`, plus the age of the last complete read. Stale values are orange and labelled `GAMMAL`
   — they are never shown as live. While a routine runs the gear is replaced by a red stop button.
 - Automatic reads use a separate silent gate: the four heights update without disabling the buttons
-  or flashing `ARBETAR`, and a Slam/Normal waits for an in-flight read before taking the ECU. B29
-  stops polling and scanning when the app dims, scans in 8 s on / 12 s off cycles, and avoids
-  publishing a per-read state. These are load-reduction measures; the watch's power-off cause is
-  still unknown.
+  or flashing `ARBETAR`, and a Slam/Normal waits for an in-flight read before taking the ECU. B30
+  stops polling and scanning when the app dims, scans in 8 s windows with 12→60 s gaps, backs the
+  poll off after failures, and avoids publishing a per-read state. These are load-reduction
+  measures; the watch's power-off cause is still unknown.
 - `SÄNK` and `HÖJ` ask for confirmation, then run the same Slam/Normal sequences as the phone. Both
-  are disabled until module 34 is verified.
-- On a fresh install there is no saved target; use `Inställningar → Spara normalhöjd` before the
-  first `HÖJ`. A watch `SÄNK` captures the target automatically, like the phone.
-- The watch has no log export. Use the phone app's **Diagnostik** for logs and fault codes.
+  are disabled until module 34 is verified; `HÖJ` additionally needs a saved normal-height target.
+- A fresh install has no target, so the first `SÄNK` asks for explicit normal-height confirmation
+  and saves it. After that the baseline is reused; change it under **Inställningar → Spara
+  normalhöjd** if the car has been raised/lowered manually or the suspension was serviced.
+- The watch keeps a short persistent event log but cannot export a file. Use the phone app's
+  **Diagnostik** for full logs, fault codes and sharing.
 
 #### Watch as a car remote
 
@@ -1039,10 +1076,11 @@ app running. It is embedded in the same IPA and installed by WatchBridge.
   the phone. The header then shows `FRÅNKOPPLAD`, and the controls page offers `Anslut adapter`.
 - Keep the watch on the wrist. Once taken off, wrist detection locks it, and leaving a watch in a hot
   car is bad for the battery.
-- B29 reduces watch load to avoid the watch shutting itself off: polling and scanning stop when the
-  app is inactive, scanning is duty-cycled, timeline updates run at 2 s, and reads no longer publish
-  a per-cycle state. The actual power-off cause is still unknown. If it happens, note the watch
-  model, watchOS version and whether `Level` was frontmost or only showing a complication.
+- B30 reduces watch load to avoid the watch shutting itself off: polling and scanning stop when the
+  app is inactive, BLE is released after a short grace period, scanning is duty-cycled, timeline
+  updates run at 2 s, and reads no longer publish a per-cycle state. The actual power-off cause is
+  still unknown. If it happens, note the watch model, watchOS version and whether `Level` was
+  frontmost or only showing a complication.
 - The adapter can only serve one central. Force-quit the phone app before relying on the watch.
 
 ### Demo mode
@@ -1327,19 +1365,21 @@ This is a diagnostic tool, not a toy. A wrong RID can command a valve or a compr
   session manager on top.
 - **No background operation.** iOS suspends BLE when the app leaves the foreground unless you add
   the bluetooth-central background mode, which this doesn't declare.
-- **B29 has not been tested on the car yet.** B21 proved that routines start (`71 01` for `03CB`,
+- **B30 has not been tested on the car yet.** B21 proved that routines start (`71 01` for `03CB`,
   `03CC`, `03D4`, `03C8`, `03DD`) once `10 03` is sent immediately before `31 01`; B22 was built but
   never installed. B23 adds the saved normal-height target, a 45 s height watch and the
   `03CE`/`03CF` axle charges; B24–B27 added the standalone watch app; B28 shipped a WatchBridge-safe
-  no-widget build. B29 adds App Shortcuts, the large watch UI, silent/optional height polling and a
-  ClockKit complication inside the watch app. None of the B29 changes has run on the car. Treat the
-  first Slam → Normal as a test and copy the log whatever happens. Do not drive until Normal reports
-  `normalhöjd nådd` (or run Normal again / save a correct target if it says `INTE klar`).
-- **The watch app and ClockKit complication are untested on hardware.** B29 compiles in CI and the
-  IPA contents are checked, but the BLE loop, the freshness thresholds, auto-connect/preferred
-  adapter, the appearance switch, the large layout, remote mode, the ClockKit launcher and the
-  Slam/Normal calls have only been reviewed, not run against the car. The watch cannot export logs;
-  use the phone app's Diagnostik for anything you need to keep.
+  no-widget build; B29 added App Shortcuts, the large watch UI and the ClockKit complication. B30
+  adds the tri-state level safety, first-Slam baseline confirmation, routine journal, Siri expiry,
+  adaptive watch polling/scanning, theme and profile backup. None of the B30 changes has run on the
+  car. Treat the first Slam → Normal as a test and copy the log whatever happens. Do not drive until
+  Normal reports `normalhöjd nådd` (or run Normal again / save a correct target if it says `INTE klar`).
+- **The watch app and ClockKit complication are untested on hardware.** B30 compiles in CI, runs
+  model tests and has its IPA contents checked, but the BLE loop, freshness thresholds,
+  auto-connect/preferred adapter, appearance switch, large layout, remote mode, ClockKit launcher,
+  adaptive polling, idle BLE release and Slam/Normal calls have only been reviewed, not run against
+  the car. The watch keeps a short event log but cannot export it; use the phone app's Diagnostik
+  for anything you need to keep.
 - **Siri is a convenience, not a safety layer.** The intents only queue a command; the app still
   verifies module 34 and still asks before Slam. If iOS has not indexed the App Shortcuts yet, run
   them once from the Shortcuts app. Do not use Siri from outside BLE range and expect a queued

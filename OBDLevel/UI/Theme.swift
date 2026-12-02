@@ -1,26 +1,72 @@
 import SwiftUI
+import UIKit
 
-// MARK: - Palette (taken from obd-height-controller.html)
+// MARK: - Appearance
 
-enum Palette {
-    static let bg = Color(rgb: 0x0D1016)
-    static let surface = Color(rgb: 0x191F29)
-    static let surfaceAlt = Color(rgb: 0x141922)
-    static let line = Color(rgb: 0x2B3340)
-    static let muted = Color(rgb: 0xA3ADBC)
-    static let ink = Color(rgb: 0xF4F6FA)
-    static let blue = Color(rgb: 0xA5C8FF)
-    static let amber = Color(rgb: 0xFFD183)
-    static let tabActive = Color(rgb: 0x2A3547)
-    static let button = Color(rgb: 0x23334D)
-    static let buttonLine = Color(rgb: 0x3B5376)
-    static let buttonInk = Color(rgb: 0xE1EDFF)
-    static let switchOn = Color(rgb: 0x3265A8)
-    static let green = Color(rgb: 0x6FDD9B)
-    static let danger = Color(rgb: 0x3A1F27)
-    static let dangerLine = Color(rgb: 0x8E4A58)
-    static let dangerInk = Color(rgb: 0xFFD9DE)
+/// Phone appearance. Dark is still the default so the existing design is
+/// unchanged for current users; System follows the iOS setting.
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case dark
+    case light
+    case system
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dark: return "Mörk"
+        case .light: return "Ljus"
+        case .system: return "System"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .dark: return .dark
+        case .light: return .light
+        case .system: return nil
+        }
+    }
 }
+
+// MARK: - Palette
+
+/// Every colour is a dynamic UIKit colour, so a single set of view code works
+/// in both appearances. `Palette` used to be fixed dark colours; switching to
+/// light left black text on black cards.
+enum Palette {
+    static let bg = dual(0x0D1016, 0xF3F5F9)
+    static let surface = dual(0x191F29, 0xFFFFFF)
+    static let surfaceAlt = dual(0x141922, 0xE9EDF3)
+    static let line = dual(0x2B3340, 0xD3DAE4)
+    static let muted = dual(0xA3ADBC, 0x5C6675)
+    static let ink = dual(0xF4F6FA, 0x141922)
+    static let blue = dual(0xA5C8FF, 0x1B5FA8)
+    static let amber = dual(0xFFD183, 0x8A5300)
+    static let tabActive = dual(0x2A3547, 0xDCE6F5)
+    static let button = dual(0x23334D, 0xD9E7FA)
+    static let buttonLine = dual(0x3B5376, 0xA8C2E4)
+    static let buttonInk = dual(0xE1EDFF, 0x123A66)
+    static let switchOn = dual(0x3265A8, 0x3265A8)
+    static let green = dual(0x6FDD9B, 0x1E7A45)
+    static let danger = dual(0x3A1F27, 0xFBE2E7)
+    static let dangerLine = dual(0x8E4A58, 0xD48A98)
+    static let dangerInk = dual(0xFFD9DE, 0x7A1526)
+
+    private static func dual(_ dark: UInt32, _ light: UInt32) -> Color {
+        Color(uiColor: UIColor { traits in
+            ui(traits.userInterfaceStyle == .light ? light : dark)
+        })
+    }
+
+    private static func ui(_ rgb: UInt32) -> UIColor {
+        UIColor(red: CGFloat((rgb >> 16) & 0xFF) / 255.0,
+                green: CGFloat((rgb >> 8) & 0xFF) / 255.0,
+                blue: CGFloat(rgb & 0xFF) / 255.0,
+                alpha: 1)
+    }
+}
+
 
 extension Color {
     init(rgb: UInt32) {
@@ -107,6 +153,7 @@ struct ValueRow: View {
         .padding(.horizontal, 13)
         .padding(.vertical, 12)
         .frame(minHeight: 44)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -133,6 +180,8 @@ struct SwitchRow: View {
                 .labelsHidden()
                 .tint(Palette.switchOn)
                 .disabled(!enabled)
+                .accessibilityLabel(title)
+                .accessibilityHint(detail ?? "")
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 10)
@@ -144,18 +193,27 @@ struct WheelCard: View {
     let title: String
     let text: String
     var unit: String = ""
+    var stale: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.system(size: 11))
-                .foregroundStyle(Palette.muted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 11))
+                    .foregroundStyle(stale ? Palette.amber : Palette.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                if stale {
+                    Text("GAMMAL")
+                        .font(.system(size: 8, weight: .bold))
+                        .tracking(0.4)
+                        .foregroundStyle(Palette.amber)
+                }
+            }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(text)
                     .font(.system(size: 32, weight: .semibold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(Palette.ink)
+                    .foregroundStyle(stale ? Palette.amber : Palette.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
                 if !unit.isEmpty {
@@ -172,8 +230,11 @@ struct WheelCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Palette.line, lineWidth: 1)
+                .stroke(stale ? Palette.amber.opacity(0.6) : Palette.line, lineWidth: 1)
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue("\(text) \(unit)\(stale ? ", gammalt värde" : "")")
     }
 }
 
@@ -201,6 +262,7 @@ struct ActionButton: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+        .accessibilityLabel(title)
     }
 }
 
@@ -244,6 +306,7 @@ struct BigActionButton: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+        .accessibilityLabel("\(title), \(subtitle)")
     }
 }
 
