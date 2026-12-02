@@ -191,12 +191,13 @@ jobs:
 
           # Prove the new code is in the binaries, not only in the source tree.
           # Short Swift string literals use the small-string representation and
-          # are not visible to `grep -a`; these markers are all longer than 15
-          # UTF-8 bytes and therefore live in __TEXT,__cstring.
-          for needle in "siri.pendingCommand" "SlamCarIntent" "LevelControlOnIntent" "Profilen importerad" "Ingen normalhöjd sparad" "Mörk är standard"; do
+          # are not visible to `grep -a`; longer ASCII literals live in
+          # __TEXT,__cstring. Non-ASCII markers are avoided because the runner
+          # shell/log encoding is not guaranteed to be UTF-8.
+          for needle in "siri.pendingCommand" "SlamCarIntent" "LevelControlOnIntent" "Profilen importerad" "Profilen exporterad" "level.lastCommand.v2" "diagnostics.redact"; do
             check_binary "phone binary" "$APP/$APP_EXE" "$needle"
           done
-          for needle in "LevelComplicationDataSource" "com.dot.obdlevel.connect" "watch.session.heartbeat.v1" "Nivåläget är okänt"; do
+          for needle in "LevelComplicationDataSource" "com.dot.obdlevel.connect" "watch.session.heartbeat.v1" "watch.session.active.v1" "watch.diagnostics.v1"; do
             check_binary "watch binary" "$WATCH/$WATCH_EXE" "$needle"
           done
 
